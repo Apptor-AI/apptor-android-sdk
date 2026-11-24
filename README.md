@@ -41,7 +41,7 @@ ApptorOptions(
 The token is minted by **your own backend**, never in the app (the signing key must not ship in an APK). It is a JWT:
 
 - signed with `ES256` (P-256) or `RS256`, with a private key whose public key is configured on your Apptor push app (up to two, for rotation; an optional `kid` header picks one). No other algorithm is accepted.
-- `sub`: the customer id, exactly as passed to `setCustomer`.
+- `sub`: the customer id your `authHandler` receives (the `setCustomer` value, trimmed).
 - `aud`: your app key id, the first 12 characters of the random part of the app key (`pk.<env>.<tenant>.<random>`); a string, or an array containing it.
 - `iat` and `exp`, in seconds, with `exp` at most 3600 s after `iat` (60 s of clock skew is allowed).
 - no `tenant` claim: a token carrying one is rejected (the tenant comes from the app key).

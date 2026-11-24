@@ -129,7 +129,7 @@ The token is minted by **your own backend** (the app asks it, for the signed-in 
 | Part | Rule |
 |---|---|
 | `alg` | `ES256` (P-256) or `RS256` only, signed with a private key whose public key is configured on your Apptor push app (up to two keys, for rotation; an optional `kid` header picks one) |
-| `sub` | the customer id, exactly as passed to `setCustomer` |
+| `sub` | the customer id your `authHandler` receives (the `setCustomer` value, trimmed) |
 | `aud` | your app key id: the first 12 characters of the random part of the app key `pk.<env>.<tenant>.<random>` (a string, or an array containing it) |
 | `iat`, `exp` | seconds since the epoch; `exp` at most 3600 s after `iat`; 60 s clock skew allowed |
 | `tenant` | must be absent: a token with a `tenant` claim is rejected |
