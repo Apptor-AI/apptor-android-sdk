@@ -27,6 +27,27 @@ Apptor.setPushConsent(true)   // off until you call this
 
 Set `baseUrl` for now: the built-in environment addresses are not published yet.
 
+## Identity token: required for customers to receive pushes
+
+**Under the backend's default app setting (identity mode `required`), pass an `authHandler`, or no customer ever receives a push.** A register whose identity token is missing or invalid never links the device to the customer (the backend answers `identity: "anonymous"` and the SDK logs a warning), and Apptor sends only to identity-verified devices. Only an app whose identity mode is set to `off` in Apptor works without one.
+
+```kotlin
+ApptorOptions(
+    baseUrl = "https://<push api host>/push/v1",
+    authHandler = { customerId -> myBackend.apptorIdentityToken(customerId) },   // background thread, up to 10 s
+)
+```
+
+The token is minted by **your own backend**, never in the app (the signing key must not ship in an APK). It is a JWT:
+
+- signed with `ES256` (P-256) or `RS256`, with a private key whose public key is configured on your Apptor push app (up to two, for rotation; an optional `kid` header picks one). No other algorithm is accepted.
+- `sub`: the customer id, exactly as passed to `setCustomer`.
+- `aud`: your app key id, the first 12 characters of the random part of the app key (`pk.<env>.<tenant>.<random>`); a string, or an array containing it.
+- `iat` and `exp`, in seconds, with `exp` at most 3600 s after `iat` (60 s of clock skew is allowed).
+- no `tenant` claim: a token carrying one is rejected (the tenant comes from the app key).
+
+The SDK asks for the token right before each register that carries a customer is sent, so a short-lived token is fine. It is never stored or logged.
+
 ## Route messages and the token
 
 ```kotlin
@@ -48,7 +69,7 @@ Declare the service for `com.google.firebase.MESSAGING_EVENT`, and call `Apptor.
 
 ## Android 13+ notification permission
 
-The SDK never asks for `POST_NOTIFICATIONS`; your app must declare it and request it at a suitable moment (API 33+). Without it nothing is drawn, and the device is registered with `osPushAllowed = false`.
+The SDK never asks for `POST_NOTIFICATIONS`; your app must declare it and request it at a suitable moment (API 33+). Without it nothing is drawn, and the device is registered with `osPushAllowed = false`; Apptor sends only to devices registered with `osPushAllowed = true`. The SDK re-checks on every activity resume and registers again when the answer changed (so a grant from the permission dialog is picked up); call `Apptor.refreshPermission()` from `onRequestPermissionsResult` to send it at once. `osPushAllowed` follows the same rule as drawing: app notifications on, the permission (API 33+), and the Apptor channel (`promotions` by default) not blocked.
 
 ## Privacy: what the SDK collects and sends
 
@@ -64,7 +85,7 @@ Every request carries your app key (`X-Apptor-App-Key`) and, when you provide on
 | `token`, `tokenType` | the push token you pass to `setPushToken` (`fcm_token` or `fid`) |
 | `customerId` | what you pass to `setCustomer`; omitted after `logout` |
 | `pushConsent` | what you pass to `setPushConsent` (default false) |
-| `osPushAllowed` | whether the OS currently lets the app show notifications |
+| `osPushAllowed` | whether the OS currently lets the app show notifications on the Apptor channel |
 | `appVersion` | your app's version name |
 | `sdkVersion` | this library's version |
 | `osVersion` | the Android release (`Build.VERSION.RELEASE`) |
@@ -79,11 +100,11 @@ Stored on the device, all in the app's no-backup storage (`noBackupFilesDir`), n
 - `apptor-installation.json`: the installation id and the `seq` counter.
 - `apptor-state.json`: the push token and its type, the customer id, the consent flag, the last registration sent (app, SDK and OS versions, locale, timezone, notification-allowed flag), and the pending-logout state.
 - `apptor-queue.json`: requests not yet delivered (registers, logouts, events), which can hold the same values as above.
-- `apptor-receive-config.json`: the API address, app key and notification channel, so a push that starts the process before `initialize` can be drawn and reported.
+- `apptor-receive-config.json`: the API address, app key, notification channel and log level, so a push that starts the process before `initialize` can be drawn and reported (and logs at your level).
 - `apptor-recent-deliveries.json`: delivery ids of recent pushes, to draw and report each once.
 - `apptor-tap-tokens.json`: one-time tokens that recognise a tap.
 
-The app key and API address are also in the work request WorkManager keeps for retrying delivery. Log output (tag `ApptorPush`) never contains the push token or identity token.
+The app key and API address are also in the work request WorkManager keeps for retrying delivery. Log output (tag `ApptorPush`) never contains the push token, identity token or app key, and `LogLevel.NONE` silences all of it.
 
 ## Licence
 

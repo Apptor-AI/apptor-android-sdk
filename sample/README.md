@@ -39,6 +39,29 @@ class App : Application() {
 
 Set `baseUrl` explicitly for now: the per-environment addresses behind `ApptorOptions.environment` are not published yet, and without either the SDK logs an error and stays off. Calls made before `initialize` are logged and ignored.
 
+From Java every call is static on `Apptor`, and `ApptorOptions.Builder` sets only what you need (the `ApptorOptions` constructor also has Java overloads, but they only cover leading arguments):
+
+```java
+import com.apptorai.push.Apptor;
+import com.apptorai.push.ApptorOptions;
+
+public class App extends Application {
+    @Override public void onCreate() {
+        super.onCreate();
+        Apptor.initialize(this, "YOUR_APP_KEY", new ApptorOptions.Builder()
+                .baseUrl("https://<push api host>/push/v1")
+                .authHandler(customerId -> myBackend.apptorIdentityToken(customerId))   // see section 5
+                .build());
+    }
+}
+
+// elsewhere
+Apptor.setPushToken(token);                 // TokenType.FCM_TOKEN unless you pass TokenType.FID
+Apptor.setCustomer("customer-123");
+Apptor.setPushConsent(true);
+if (Apptor.handleMessage(this, message)) return;   // in onMessageReceived
+```
+
 ## 3. Token
 
 ```kotlin
@@ -97,7 +120,21 @@ Apptor.logout()                      // unlinks the customer; the device stays r
 Apptor.setPushConsent(true)          // off until you call this
 ```
 
-Consent defaults to off. Persist the user's choice yourself and call `setPushConsent` at launch; the sample keeps it in `SharedPreferences`. To prove who the customer is, pass an `authHandler` in `ApptorOptions` returning a signed identity token for the id (called on a background thread, up to 10 s).
+Consent defaults to off. Persist the user's choice yourself and call `setPushConsent` at launch; the sample keeps it in `SharedPreferences`. `logout()` with no customer set does nothing.
+
+**The identity token is required for customers to receive pushes, unless your Apptor app's identity mode is set to `off`.** Under the default (`required`) a register without a valid identity token never links the device to the customer (the backend answers `identity: "anonymous"`; the SDK logs a warning), and Apptor sends only to identity-verified devices. So pass an `authHandler` in `ApptorOptions`: it is called on a background thread right before each register that carries a customer is sent, may block up to 10 s, and returns the token or null.
+
+The token is minted by **your own backend** (the app asks it, for the signed-in user); never sign it in the app. It is a JWT:
+
+| Part | Rule |
+|---|---|
+| `alg` | `ES256` (P-256) or `RS256` only, signed with a private key whose public key is configured on your Apptor push app (up to two keys, for rotation; an optional `kid` header picks one) |
+| `sub` | the customer id, exactly as passed to `setCustomer` |
+| `aud` | your app key id: the first 12 characters of the random part of the app key `pk.<env>.<tenant>.<random>` (a string, or an array containing it) |
+| `iat`, `exp` | seconds since the epoch; `exp` at most 3600 s after `iat`; 60 s clock skew allowed |
+| `tenant` | must be absent: a token with a `tenant` claim is rejected |
+
+The SDK never stores or logs the token, and asks again for every register, so a token that lives a few minutes is enough.
 
 ## 6. Android 13+ permission
 
@@ -110,7 +147,16 @@ if (Build.VERSION.SDK_INT >= 33 &&
 }
 ```
 
-Declare `<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />` in your manifest. Without the permission the SDK draws nothing and registers the device with `osPushAllowed = false`.
+Declare `<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />` in your manifest. Without the permission the SDK draws nothing and registers the device with `osPushAllowed = false`, and Apptor does not send to it. The same holds when the user blocks the Apptor channel (`promotions` by default) or turns the app's notifications off.
+
+The dialog only pauses your activity; the SDK re-checks on every activity resume and registers again only if the answer changed. To send it straight away, tell the SDK when the dialog answers:
+
+```kotlin
+override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    Apptor.refreshPermission()   // a no-op when nothing changed
+}
+```
 
 ## 7. Notification icon and colour
 
@@ -127,7 +173,11 @@ Without it the SDK falls back to the app icon, which many devices render as a gr
 
 ## 8. Taps
 
-Tapping an Apptor notification opens a hidden SDK activity that reports the tap, offers the link to `ApptorOptions.urlHandler` and otherwise starts your launcher activity with the link as `intent.data`. Recognise it in that activity:
+Tapping an Apptor notification opens a hidden SDK activity that reports the tap, offers the link to `ApptorOptions.urlHandler` and otherwise starts your launcher activity with the link as `intent.data`, with `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TOP | FLAG_ACTIVITY_SINGLE_TOP`: when your app is already running, the launcher activity gets the tap in `onNewIntent` (activities above it in its task are closed). If your launcher activity is a splash screen that finishes itself, a new instance is started instead, on top of your task.
+
+`urlHandler` is called on the main thread with a `Context` that is your application context, not an activity; every `startActivity` through it adds `FLAG_ACTIVITY_NEW_TASK`, so what you start opens in your app's own task.
+
+Recognise the tap in your launcher activity:
 
 ```kotlin
 import android.content.Intent
@@ -154,6 +204,7 @@ private fun route(intent: Intent) {
 ```
 
 - `handleNotificationIntent` is true **once per tap**, not once per call: call it on a fresh launch and from `onNewIntent`, never on a recreate such as rotation.
+- For an Apptor tap it reads and rewrites a small file (the one-time tap token) on the calling thread, and the SDK's tap activity writes it when it issues the token: with StrictMode on you will see disk read/write warnings from the SDK on the main thread. Any other intent touches no file.
 - A `true` result does **not** make `intent.data` trusted. Your launcher activity is exported, so any app can send it an intent. Check scheme, host and path against what you expect before acting, exactly as for any deep link. The sample accepts only `https` links on `example.com`.
 
 ## Run the sample
