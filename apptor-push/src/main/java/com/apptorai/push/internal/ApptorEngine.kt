@@ -44,10 +44,10 @@ internal class ApptorEngine(
     context: Context,
     val appKey: String,
     val baseUrl: String,
-    private val options: ApptorOptions,
+    val options: ApptorOptions,
     private val deps: EngineDependencies,
 ) {
-    private val context = context.applicationContext
+    val context: Context = context.applicationContext
     val executor = SerialExecutor("apptor-push")
     private val store = EngineStore(this.context)
     private val queue = RequestQueue(this.context)
@@ -66,6 +66,8 @@ internal class ApptorEngine(
     )
 
     fun start() = executor.execute {
+        // For a push FCM delivers to a process where initialize has not run (yet).
+        ReceiveConfig.save(context, ReceiveConfig(baseUrl, appKey, options.notificationChannelId, options.notificationChannelName))
         if (loadInputs()) recoverLostLogoutAnswer()
         scheduleFlushIfQueued() // whatever a cold worker held back, or a previous launch left
         registerIfNeeded(periodic = true)
@@ -118,6 +120,12 @@ internal class ApptorEngine(
         if (!update("logout") { it.copy(customerId = null, pendingLogout = true) }) return@execute
         registerIfNeeded(periodic = false) // queues the owed logout first
     }
+
+    /** Schedules a flush of whatever is queued (a push event). */
+    fun flushSoon() = executor.execute { scheduleFlush() }
+
+    /** The engine's clock (the phone's, outside tests). */
+    fun now(): Long = deps.clock()
 
     fun shutdown() {
         executor.shutdown()

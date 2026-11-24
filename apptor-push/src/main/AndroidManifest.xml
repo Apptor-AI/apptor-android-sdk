@@ -1,4 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- No POST_NOTIFICATIONS: asking for it is the app's job. -->
+
+    <application>
+        <!-- The target of Apptor notification taps: reports the tap, opens the link, finishes. -->
+        <activity
+            android:name=".internal.ApptorTapActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    </application>
 </manifest>

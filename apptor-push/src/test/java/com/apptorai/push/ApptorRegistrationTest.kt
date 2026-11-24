@@ -400,25 +400,7 @@ class ApptorRegistrationTest {
         init()
     }
 
-    // ---- Messages ----
-
-    @Test
-    fun isApptorMessageNeedsAnApptorPayloadWithVersionOne() {
-        fun message(data: Map<String, String>) = RemoteMessage.Builder("to@gcm").setData(data).build()
-        assertTrue(Apptor.isApptorMessage(message(mapOf("apptor" to """{"v":1,"deliveryId":"d"}"""))))
-        assertFalse(Apptor.isApptorMessage(message(mapOf("apptor" to """{"v":2}"""))))
-        assertFalse(Apptor.isApptorMessage(message(mapOf("apptor" to "not json"))))
-        assertFalse(Apptor.isApptorMessage(message(mapOf("other" to """{"v":1}"""))))
-        assertTrue(Apptor.handleMessage(context, message(mapOf("apptor" to """{"v":1}"""))))
-        assertFalse(Apptor.handleMessage(context, message(mapOf())))
-    }
-
-    @Test
-    fun handleNotificationIntentChecksTheApptorExtra() {
-        assertFalse(Apptor.handleNotificationIntent(null))
-        assertFalse(Apptor.handleNotificationIntent(Intent()))
-        assertTrue(Apptor.handleNotificationIntent(Intent().putExtra("apptor", """{"v":1}""")))
-    }
+    // Messages, drawing and taps: TapTest.
 
     // ---- Logout: confirmed, resent, forced re-register, durable ----
 
