@@ -35,4 +35,5 @@ dependencies {
     testImplementation("androidx.test:core-ktx:1.7.0")
     testImplementation("androidx.work:work-testing:2.11.0")
     testImplementation("com.google.firebase:firebase-messaging:26.0.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

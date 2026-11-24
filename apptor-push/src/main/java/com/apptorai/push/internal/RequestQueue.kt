@@ -1,0 +1,342 @@
+package com.apptorai.push.internal
+
+import android.content.Context
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+
+/** One request waiting to be sent. */
+internal sealed class QueuedRequest {
+    data class Register(val installationId: UUID, val seq: Long, val state: RegistrationState) : QueuedRequest()
+
+    data class Logout(val installationId: UUID, val seq: Long) : QueuedRequest()
+
+    /** A receipt or tap. [type] is `received`, `opened` or `dismissed`; [atMillis] is the phone's clock. */
+    data class Event(
+        val installationId: UUID,
+        val type: String,
+        val deliveryId: UUID,
+        val atMillis: Long,
+    ) : QueuedRequest()
+}
+
+internal data class FlushResult(
+    val sent: Int = 0,
+    val dropped: Int = 0,
+    /** A request answered Retry (or the flush was stopped); it and everything after it are still queued. */
+    val retryLater: Boolean = false,
+    /** The answer body (`{ identity, seq }`) of the last register that went through. */
+    val registerAnswer: JSONObject? = null,
+)
+
+/**
+ * The offline queue of device writes and events, persisted as JSON in
+ * `noBackupFilesDir/apptor-queue.json` so nothing is lost when the app is
+ * killed or offline.
+ *
+ * - A register replaces every queued register of the same installation, so
+ *   only the newest (highest `seq`) is kept; one with a seq not above a queued
+ *   device write of its installation is refused. A logout likewise replaces
+ *   older device writes of its installation. The backend orders writes by
+ *   `seq` and ignores stale ones, so sending them would only waste requests.
+ * - Events are kept in order, at most [MAX_EVENTS]; the oldest are dropped
+ *   first. They go out in batches of at most [EVENTS_PER_REQUEST].
+ * - A flush sends device writes (by `seq`), then events. Ok and Drop remove
+ *   the request; Retry stops the flush and keeps the rest.
+ *
+ * Every file read-modify-write happens under one process-wide lock, and only
+ * one flush runs at a time; the network call itself is made outside the file
+ * lock, so [enqueue] from the app thread never waits on the network.
+ */
+internal class RequestQueue(context: Context) {
+    private val file = File(context.applicationContext.noBackupFilesDir, FILE_NAME)
+
+    private data class Entry(val id: String, val request: QueuedRequest)
+
+    fun pending(): List<QueuedRequest> = synchronized(fileLock) { load().map { it.request } }
+
+    /**
+     * Returns false when the request was not queued: a register the backend
+     * would refuse whatever happens (see [registerBody]: no token, an unknown
+     * token type, or a customerId over 255 characters), a device write not
+     * newer than one already queued, or a storage failure.
+     */
+    fun enqueue(request: QueuedRequest): Boolean = synchronized(fileLock) {
+        if (request is QueuedRequest.Register && registerBody(request) == null) {
+            Log.e(TAG, "push register not queued: it needs a token (at most 4096), tokenType fcm_token|fid, and a customerId of at most 255")
+            return false
+        }
+        val entries = load().toMutableList()
+        if (!insert(entries, request)) return false
+        save(entries)
+    }
+
+    /**
+     * Sends what is queued, in order, until done, a Retry, or [isStopped].
+     * [identity] gives the `X-Apptor-Identity` token for a register;
+     * [onAnswer] is told about every device write that went through, with
+     * the answer body. Blocking: call it off the main thread.
+     */
+    fun flush(
+        api: RequestSender,
+        identity: (QueuedRequest.Register) -> String? = { null },
+        onAnswer: ((QueuedRequest, JSONObject?) -> Unit)? = null,
+        isStopped: () -> Boolean = { false },
+    ): FlushResult = synchronized(flushLock) {
+        var sent = 0
+        var dropped = 0
+        var registerAnswer: JSONObject? = null
+        fun result(retryLater: Boolean) = FlushResult(sent, dropped, retryLater, registerAnswer)
+
+        while (true) {
+            if (isStopped()) return result(retryLater = true)
+            val entry = synchronized(fileLock) {
+                load().filter { it.request !is QueuedRequest.Event }.minByOrNull { seqOf(it.request) }
+            } ?: break
+            val answer = when (val request = entry.request) {
+                is QueuedRequest.Register -> {
+                    val body = registerBody(request)
+                    if (body == null) {
+                        // Queued by an older build; the backend would answer 400.
+                        ApiResult.Drop
+                    } else {
+                        api.post("devices", body, identity(request))
+                    }
+                }
+                is QueuedRequest.Logout ->
+                    api.post("devices/${request.installationId.lower()}/logout", JSONObject().put("seq", request.seq), null)
+                is QueuedRequest.Event -> error("unreachable")
+            }
+            when (answer) {
+                is ApiResult.Ok -> {
+                    sent++
+                    if (entry.request is QueuedRequest.Register) registerAnswer = answer.body
+                }
+                ApiResult.Drop -> {
+                    dropped++
+                    Log.e(TAG, "push device write dropped by the server")
+                }
+                ApiResult.Retry -> return result(retryLater = true)
+            }
+            remove(setOf(entry.id))
+            if (answer is ApiResult.Ok) onAnswer?.invoke(entry.request, answer.body)
+        }
+
+        while (true) {
+            if (isStopped()) return result(retryLater = true)
+            val batch = synchronized(fileLock) {
+                load().filter { it.request is QueuedRequest.Event }.take(EVENTS_PER_REQUEST)
+            }
+            if (batch.isEmpty()) break
+            val events = JSONArray()
+            batch.forEach { events.put(eventJson(it.request as QueuedRequest.Event)) }
+            when (api.post("events", JSONObject().put("events", events), null)) {
+                is ApiResult.Ok -> sent += batch.size
+                ApiResult.Drop -> {
+                    dropped += batch.size
+                    Log.e(TAG, "push events dropped by the server")
+                }
+                ApiResult.Retry -> return result(retryLater = true)
+            }
+            remove(batch.map { it.id }.toSet())
+        }
+        return result(retryLater = false)
+    }
+
+    // ---- Collapse rules (caller holds fileLock) ----
+
+    private fun insert(entries: MutableList<Entry>, request: QueuedRequest): Boolean {
+        when (request) {
+            is QueuedRequest.Register -> {
+                if (entries.any { deviceWriteSeq(it.request, request.installationId)?.let { s -> s >= request.seq } == true }) {
+                    return false // a newer device write is already queued
+                }
+                entries.removeAll { (it.request as? QueuedRequest.Register)?.installationId == request.installationId }
+            }
+            is QueuedRequest.Logout -> {
+                if (entries.any { (it.request as? QueuedRequest.Logout)?.let { l -> l.installationId == request.installationId && l.seq >= request.seq } == true }) {
+                    return false
+                }
+                entries.removeAll { deviceWriteSeq(it.request, request.installationId)?.let { s -> s < request.seq } == true }
+            }
+            is QueuedRequest.Event -> Unit
+        }
+        entries += Entry(UUID.randomUUID().toString(), request)
+        trimEvents(entries)
+        return true
+    }
+
+    private fun trimEvents(entries: MutableList<Entry>) {
+        var excess = entries.count { it.request is QueuedRequest.Event } - MAX_EVENTS
+        if (excess <= 0) return
+        val iterator = entries.iterator()
+        while (excess > 0 && iterator.hasNext()) {
+            if (iterator.next().request is QueuedRequest.Event) {
+                iterator.remove()
+                excess--
+            }
+        }
+    }
+
+    private fun deviceWriteSeq(request: QueuedRequest, installationId: UUID): Long? = when (request) {
+        is QueuedRequest.Register -> request.seq.takeIf { request.installationId == installationId }
+        is QueuedRequest.Logout -> request.seq.takeIf { request.installationId == installationId }
+        is QueuedRequest.Event -> null
+    }
+
+    private fun seqOf(request: QueuedRequest): Long = when (request) {
+        is QueuedRequest.Register -> request.seq
+        is QueuedRequest.Logout -> request.seq
+        is QueuedRequest.Event -> Long.MAX_VALUE
+    }
+
+    // ---- Persistence ----
+
+    private fun remove(ids: Set<String>) = synchronized(fileLock) {
+        val entries = load()
+        val kept = entries.filterNot { it.id in ids }
+        if (kept.size != entries.size) save(kept)
+    }
+
+    /** A missing, unreadable or corrupt file reads as empty. */
+    private fun load(): List<Entry> {
+        val text = try {
+            AtomicJsonFile.read(file)
+        } catch (e: IOException) {
+            Log.e(TAG, "push queue file unreadable", e)
+            null
+        } ?: return emptyList()
+        return try {
+            val array = JSONArray(text)
+            (0 until array.length()).mapNotNull { decode(array.getJSONObject(it)) }
+        } catch (e: JSONException) {
+            Log.e(TAG, "push queue file corrupt, starting empty", e)
+            emptyList()
+        }
+    }
+
+    private fun save(entries: List<Entry>): Boolean {
+        val array = JSONArray()
+        entries.forEach { array.put(encode(it)) }
+        return try {
+            AtomicJsonFile.write(file, array.toString())
+            true
+        } catch (e: IOException) {
+            Log.e(TAG, "push queue not saved", e)
+            false
+        }
+    }
+
+    private fun encode(entry: Entry): JSONObject {
+        val json = JSONObject().put("id", entry.id)
+        when (val r = entry.request) {
+            is QueuedRequest.Register -> json.put("kind", "register")
+                .put("installationId", r.installationId.toString()).put("seq", r.seq).put("state", r.state.toJson())
+            is QueuedRequest.Logout -> json.put("kind", "logout")
+                .put("installationId", r.installationId.toString()).put("seq", r.seq)
+            is QueuedRequest.Event -> json.put("kind", "event")
+                .put("installationId", r.installationId.toString()).put("type", r.type)
+                .put("deliveryId", r.deliveryId.toString()).put("at", r.atMillis)
+        }
+        return json
+    }
+
+    /** Null (skipped) for an entry this build does not understand. */
+    private fun decode(json: JSONObject): Entry? = try {
+        val installationId = UUID.fromString(json.getString("installationId"))
+        val request = when (json.getString("kind")) {
+            "register" -> QueuedRequest.Register(installationId, json.getLong("seq"), RegistrationState.fromJson(json.getJSONObject("state")))
+            "logout" -> QueuedRequest.Logout(installationId, json.getLong("seq"))
+            "event" -> QueuedRequest.Event(installationId, json.getString("type"), UUID.fromString(json.getString("deliveryId")), json.getLong("at"))
+            else -> null
+        }
+        request?.let { Entry(json.getString("id"), it) }
+    } catch (e: JSONException) {
+        null
+    } catch (e: IllegalArgumentException) {
+        null
+    }
+
+    companion object {
+        const val FILE_NAME = "apptor-queue.json"
+        const val MAX_EVENTS = 500
+
+        /** Backend `PUSH_SDK_MAX_EVENTS`. */
+        const val EVENTS_PER_REQUEST = 50
+
+        private const val TAG = "ApptorPush"
+        private val fileLock = Any()
+        private val flushLock = Any()
+
+        /** Backend `RegisterDeviceDto` limits, in UTF-16 units (what class-validator counts). */
+        object Limits {
+            const val TOKEN = 4096
+            const val APP_VERSION = 32
+            const val SDK_VERSION = 32
+            const val OS_VERSION = 32
+            const val LOCALE = 35
+            const val TIMEZONE = 64
+            const val CUSTOMER_ID = 255
+            val TOKEN_TYPES = setOf("fcm_token", "fid")
+        }
+
+        /**
+         * The `POST /devices` body, or null when the backend would refuse it
+         * whatever happens: no token (or one over 4096), a token type other
+         * than `fcm_token`/`fid`, or a customerId over 255 after trimming
+         * (never cut: that would name another customer). A blank customerId
+         * is sent as none. Version, locale and timezone are clamped.
+         */
+        fun registerBody(request: QueuedRequest.Register): JSONObject? {
+            val s = request.state
+            val token = s.token
+            if (token.isNullOrEmpty() || token.length > Limits.TOKEN) return null
+            if (s.tokenType !in Limits.TOKEN_TYPES) return null
+            val customer = s.customerId?.trim()?.takeIf { it.isNotEmpty() }
+            if (customer != null && customer.length > Limits.CUSTOMER_ID) return null
+            return JSONObject()
+                .put("installationId", request.installationId.lower())
+                .put("seq", request.seq)
+                .put("platform", "android")
+                .put("token", token)
+                .put("tokenType", s.tokenType)
+                .putOpt("customerId", customer)
+                .put("pushConsent", s.pushConsent)
+                .put("osPushAllowed", s.osPushAllowed)
+                .put("appVersion", clamp(s.appVersion, Limits.APP_VERSION))
+                .put("sdkVersion", clamp(s.sdkVersion, Limits.SDK_VERSION))
+                .put("osVersion", clamp(s.osVersion, Limits.OS_VERSION))
+                .put("locale", clamp(s.locale, Limits.LOCALE))
+                .put("timezone", clamp(s.timezone, Limits.TIMEZONE))
+        }
+
+        /** At most [max] UTF-16 units, never splitting a surrogate pair. */
+        fun clamp(value: String, max: Int): String {
+            if (value.length <= max) return value
+            val end = if (max > 0 && Character.isHighSurrogate(value[max - 1])) max - 1 else max
+            return value.substring(0, end)
+        }
+
+        fun eventJson(event: QueuedRequest.Event): JSONObject = JSONObject()
+            .put("installationId", event.installationId.lower())
+            .put("type", event.type)
+            .put("deliveryId", event.deliveryId.lower())
+            .put("at", iso8601(event.atMillis))
+
+        /** ISO 8601 in UTC with milliseconds (`java.time` needs API 26). */
+        private fun iso8601(millis: Long): String =
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+                .apply { timeZone = TimeZone.getTimeZone("UTC") }
+                .format(Date(millis))
+    }
+}
+
+private fun UUID.lower() = toString().lowercase(Locale.ROOT)
