@@ -196,6 +196,11 @@ object Apptor {
      * `apptor` data field is reported here, once per delivery. Any other
      * intent: false, and nothing is done.
      *
+     * It returns true once per tap, not once per call: call it on a fresh
+     * launch (`savedInstanceState == null` in `onCreate`) and from
+     * `onNewIntent`, never on a recreate (rotation re-delivers the same
+     * intent, which would then read as already spent).
+     *
      * A true result does not make `intent.data` trusted: your launcher
      * activity is exported, so validate the URL (scheme, host, path) before
      * acting on it, exactly as you would for any deep link.

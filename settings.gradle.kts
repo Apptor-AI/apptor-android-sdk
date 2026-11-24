@@ -17,3 +17,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "apptor-android-sdk"
 include(":apptor-push")
+include(":sample")
