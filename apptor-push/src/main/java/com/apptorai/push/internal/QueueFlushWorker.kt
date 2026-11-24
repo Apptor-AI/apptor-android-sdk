@@ -58,13 +58,18 @@ internal class QueueFlushWorker(context: Context, params: WorkerParameters) : Wo
                 .build()
 
         /**
-         * Schedules a flush now. REPLACE, so a flush waiting out a long backoff
-         * is brought forward when something new is queued; a running one is
-         * stopped between requests (the queue keeps whatever it did not send).
+         * APPEND_OR_REPLACE: a flush that is running or waiting out its backoff
+         * is left alone (its backoff is honoured, a running one is not
+         * cancelled), and the new one runs after it, so whatever was just
+         * queued still gets a flush. A finished, failed or cancelled chain is
+         * replaced.
          */
+        val EXISTING_WORK_POLICY = ExistingWorkPolicy.APPEND_OR_REPLACE
+
+        /** Schedules a flush to run after any flush already scheduled. */
         fun schedule(context: Context, baseUrl: String, appKey: String) {
             WorkManager.getInstance(context)
-                .enqueueUniqueWork(UNIQUE_NAME, ExistingWorkPolicy.REPLACE, request(baseUrl, appKey))
+                .enqueueUniqueWork(UNIQUE_NAME, EXISTING_WORK_POLICY, request(baseUrl, appKey))
         }
     }
 }

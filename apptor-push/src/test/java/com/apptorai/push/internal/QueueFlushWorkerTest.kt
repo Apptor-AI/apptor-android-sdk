@@ -3,6 +3,11 @@ package com.apptorai.push.internal
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.BackoffPolicy
+import androidx.work.Configuration
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.testing.SynchronousExecutor
+import androidx.work.testing.WorkManagerTestInitHelper
 import androidx.work.ListenableWorker
 import androidx.work.NetworkType
 import androidx.work.testing.TestListenableWorkerBuilder
@@ -64,5 +69,37 @@ class QueueFlushWorkerTest {
         server.enqueue(MockResponse().setResponseCode(503))
         assertEquals(ListenableWorker.Result.retry(), worker().startWork().get())
         assertEquals(1, RequestQueue(context).pending().size)
+    }
+
+    @Test
+    fun schedulingAgainUsesAppendOrReplace() {
+        assertEquals(androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, QueueFlushWorker.EXISTING_WORK_POLICY)
+    }
+
+    @Test
+    fun schedulingWhileAFlushIsInBackoffKeepsThatBackoff() {
+        WorkManagerTestInitHelper.initializeTestWorkManager(
+            context,
+            Configuration.Builder().setExecutor(SynchronousExecutor()).build(),
+        )
+        val workManager = WorkManager.getInstance(context)
+        val driver = WorkManagerTestInitHelper.getTestDriver(context)!!
+        val baseUrl = server.url("/push/v1").toString()
+        server.enqueue(MockResponse().setResponseCode(503))
+
+        QueueFlushWorker.schedule(context, baseUrl, "key")
+        val first = workManager.getWorkInfosForUniqueWork(QueueFlushWorker.UNIQUE_NAME).get().single()
+        driver.setAllConstraintsMet(first.id)
+        val retried = workManager.getWorkInfoById(first.id).get()!!
+        assertEquals(WorkInfo.State.ENQUEUED, retried.state)
+        assertEquals(1, retried.runAttemptCount) // now waiting out its backoff
+
+        QueueFlushWorker.schedule(context, baseUrl, "key")
+
+        val infos = workManager.getWorkInfosForUniqueWork(QueueFlushWorker.UNIQUE_NAME).get()
+        val kept = infos.single { it.id == first.id }
+        assertEquals(WorkInfo.State.ENQUEUED, kept.state)
+        assertEquals(1, kept.runAttemptCount)
+        assertEquals(WorkInfo.State.BLOCKED, infos.single { it.id != first.id }.state)
     }
 }

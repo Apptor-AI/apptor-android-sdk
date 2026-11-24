@@ -230,4 +230,115 @@ class RequestQueueTest {
         assertEquals(9L, answers.single().second?.getLong("seq"))
         assertEquals(4L, (answers.single().first as QueuedRequest.Register).seq)
     }
+
+    private fun queueFile() = File(context.noBackupFilesDir, RequestQueue.FILE_NAME)
+
+    @Test
+    fun anUnreadableQueueFileIsNeverOverwrittenByEnqueue() {
+        queue.enqueue(event(1))
+        val before = queueFile().readText()
+        assertTrue(queueFile().setReadable(false))
+        try {
+            assertFalse(queue.enqueue(event(2)))
+        } finally {
+            queueFile().setReadable(true)
+        }
+        assertEquals(before, queueFile().readText())
+    }
+
+    @Test
+    fun anUnreadableQueueFileMakesFlushRetryLaterWithoutSending() {
+        queue.enqueue(event(1))
+        assertTrue(queueFile().setReadable(false))
+        val sender = FakeSender()
+        val result = try {
+            queue.flush(sender)
+        } finally {
+            queueFile().setReadable(true)
+        }
+        assertTrue(result.retryLater)
+        assertTrue(sender.sent.isEmpty())
+        assertEquals(1, queue.pending().size)
+    }
+
+    @Test
+    fun aNewerRegisterEnqueuedWhileTheOlderIsInFlightIsSentNextAndOnlyItIsAnswered() {
+        queue.enqueue(register(1, state(appVersion = "1.0")))
+        val answers = mutableListOf<Long>()
+        var calls = 0
+        val sender = FakeSender {
+            calls++
+            if (calls == 1) assertTrue(queue.enqueue(register(2, state(appVersion = "2.0"))))
+            ApiResult.Ok(JSONObject().put("identity", "x").put("seq", calls.toLong()))
+        }
+        val result = queue.flush(sender, onAnswer = { request, _ -> answers += (request as QueuedRequest.Register).seq })
+        assertEquals(listOf(1L, 2L), sender.sent.map { it.body.getLong("seq") })
+        assertEquals("2.0", sender.sent.last().body.getString("appVersion"))
+        // seq 1 was replaced in the file while in flight: its answer is not reported.
+        assertEquals(listOf(2L), answers)
+        assertEquals(2, result.sent)
+        assertTrue(queue.pending().isEmpty())
+    }
+
+    @Test
+    fun aDeviceWriteReplacedByALogoutWhileInFlightIsNotAnswered() {
+        queue.enqueue(register(1))
+        val answers = mutableListOf<QueuedRequest>()
+        var calls = 0
+        val sender = FakeSender {
+            calls++
+            if (calls == 1) assertTrue(queue.enqueue(QueuedRequest.Logout(installationId, 2)))
+            ApiResult.Ok(JSONObject().put("seq", calls.toLong()))
+        }
+        queue.flush(sender, onAnswer = { request, _ -> answers += request })
+        assertEquals(listOf("devices", "devices/0f8fad5b-d9cb-469f-a165-70867728950e/logout"), sender.sent.map { it.path })
+        assertEquals(listOf<QueuedRequest>(QueuedRequest.Logout(installationId, 2)), answers)
+    }
+
+    @Test
+    fun eventsTrimmedWhileTheirBatchIsInFlightLoseNothingBeyondTheCap() {
+        (1..500).forEach { queue.enqueue(event(it)) }
+        var calls = 0
+        val sender = FakeSender {
+            calls++
+            // 30 more while the first batch (1..50) is in flight: the cap trims 1..30,
+            // which are exactly the in-flight ones, so all 530 still go out once.
+            if (calls == 1) (501..530).forEach { queue.enqueue(event(it)) }
+            ApiResult.Ok(null)
+        }
+        val result = queue.flush(sender)
+        val delivered = sender.sent.flatMap { sent ->
+            val events = sent.body.getJSONArray("events")
+            (0 until events.length()).map { UUID.fromString(events.getJSONObject(it).getString("deliveryId")) }
+        }
+        assertEquals((1..530).map { UUID(0, it.toLong()) }, delivered)
+        assertTrue(sender.sent.all { it.body.getJSONArray("events").length() <= 50 })
+        assertEquals(530, result.sent)
+        assertTrue(queue.pending().isEmpty())
+    }
+
+    @Test
+    fun aRegisterBelowAQueuedLogoutIsRefusedAndOneAboveItIsQueuedAfterIt() {
+        assertTrue(queue.enqueue(QueuedRequest.Logout(installationId, 5)))
+        assertFalse(queue.enqueue(register(3)))
+        assertFalse(queue.enqueue(register(5)))
+        assertTrue(queue.enqueue(register(6)))
+        val sender = FakeSender()
+        queue.flush(sender)
+        assertEquals(listOf(5L, 6L), sender.sent.map { it.body.getLong("seq") })
+    }
+
+    @Test
+    fun aRegisterBelowALogoutInFlightIsRefused() {
+        queue.enqueue(QueuedRequest.Logout(installationId, 5))
+        var refused: Boolean? = null
+        val sender = FakeSender {
+            if (refused == null) refused = !queue.enqueue(register(4))
+            ApiResult.Ok(null)
+        }
+        queue.flush(sender)
+        assertEquals(true, refused)
+        assertEquals(1, sender.sent.size)
+        assertTrue(queue.pending().isEmpty())
+    }
 }

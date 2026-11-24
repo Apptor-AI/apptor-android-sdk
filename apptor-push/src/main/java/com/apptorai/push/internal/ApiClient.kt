@@ -14,10 +14,10 @@ internal sealed class ApiResult {
         override fun hashCode() = body?.toString().hashCode()
     }
 
-    /** Network error, 429, 5xx (or a 1xx/3xx): keep the request and retry later. */
+    /** Network error or any non-2xx status other than 400, 401 and 413: keep the request and retry later. */
     data object Retry : ApiResult()
 
-    /** Any other 4xx (400, 401, 413, ...): the request can never succeed, drop it. */
+    /** 400, 401 or 413: the request can never succeed, drop it. */
     data object Drop : ApiResult()
 }
 
@@ -78,8 +78,7 @@ internal class ApiClient(baseUrl: String, private val appKey: String) : RequestS
 
         fun result(status: Int, body: String?): ApiResult = when (status) {
             in 200..299 -> ApiResult.Ok(parse(body))
-            429 -> ApiResult.Retry
-            in 400..499 -> ApiResult.Drop
+            400, 401, 413 -> ApiResult.Drop
             else -> ApiResult.Retry
         }
 

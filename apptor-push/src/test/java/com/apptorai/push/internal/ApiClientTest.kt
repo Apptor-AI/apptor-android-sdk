@@ -58,8 +58,9 @@ class ApiClientTest {
     @Test
     fun statusCodesMapToRetryOrDrop() {
         val cases = mapOf(
-            400 to ApiResult.Drop, 401 to ApiResult.Drop, 403 to ApiResult.Drop, 404 to ApiResult.Drop,
-            413 to ApiResult.Drop, 429 to ApiResult.Retry, 500 to ApiResult.Retry, 503 to ApiResult.Retry,
+            400 to ApiResult.Drop, 401 to ApiResult.Drop, 413 to ApiResult.Drop,
+            403 to ApiResult.Retry, 404 to ApiResult.Retry, 408 to ApiResult.Retry, 409 to ApiResult.Retry,
+            429 to ApiResult.Retry, 500 to ApiResult.Retry, 503 to ApiResult.Retry,
         )
         for ((status, expected) in cases) {
             server.enqueue(MockResponse().setResponseCode(status).setBody("{}"))

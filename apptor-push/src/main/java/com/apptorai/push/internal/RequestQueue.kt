@@ -61,20 +61,32 @@ internal class RequestQueue(context: Context) {
 
     private data class Entry(val id: String, val request: QueuedRequest)
 
-    fun pending(): List<QueuedRequest> = synchronized(fileLock) { load().map { it.request } }
+    /** What is queued; empty when the file cannot be read. */
+    fun pending(): List<QueuedRequest> = synchronized(fileLock) {
+        try {
+            load().map { it.request }
+        } catch (e: IOException) {
+            emptyList()
+        }
+    }
 
     /**
      * Returns false when the request was not queued: a register the backend
      * would refuse whatever happens (see [registerBody]: no token, an unknown
      * token type, or a customerId over 255 characters), a device write not
-     * newer than one already queued, or a storage failure.
+     * newer than one already queued, or a storage failure. A queue file that
+     * exists but cannot be read is never overwritten.
      */
     fun enqueue(request: QueuedRequest): Boolean = synchronized(fileLock) {
         if (request is QueuedRequest.Register && registerBody(request) == null) {
             Log.e(TAG, "push register not queued: it needs a token (at most 4096), tokenType fcm_token|fid, and a customerId of at most 255")
             return false
         }
-        val entries = load().toMutableList()
+        val entries = try {
+            load().toMutableList()
+        } catch (e: IOException) {
+            return false
+        }
         if (!insert(entries, request)) return false
         save(entries)
     }
@@ -83,7 +95,10 @@ internal class RequestQueue(context: Context) {
      * Sends what is queued, in order, until done, a Retry, or [isStopped].
      * [identity] gives the `X-Apptor-Identity` token for a register;
      * [onAnswer] is told about every device write that went through, with
-     * the answer body. Blocking: call it off the main thread.
+     * the answer body, unless that request was replaced in the queue (by a
+     * newer register or a logout) while it was in flight. A queue file that
+     * cannot be read or written ends the flush with `retryLater`.
+     * Blocking: call it off the main thread.
      */
     fun flush(
         api: RequestSender,
@@ -91,6 +106,20 @@ internal class RequestQueue(context: Context) {
         onAnswer: ((QueuedRequest, JSONObject?) -> Unit)? = null,
         isStopped: () -> Boolean = { false },
     ): FlushResult = synchronized(flushLock) {
+        try {
+            flushLocked(api, identity, onAnswer, isStopped)
+        } catch (e: IOException) {
+            Log.e(TAG, "push queue file unreadable, flushing later", e)
+            FlushResult(retryLater = true)
+        }
+    }
+
+    private fun flushLocked(
+        api: RequestSender,
+        identity: (QueuedRequest.Register) -> String?,
+        onAnswer: ((QueuedRequest, JSONObject?) -> Unit)?,
+        isStopped: () -> Boolean,
+    ): FlushResult {
         var sent = 0
         var dropped = 0
         var registerAnswer: JSONObject? = null
@@ -126,8 +155,9 @@ internal class RequestQueue(context: Context) {
                 }
                 ApiResult.Retry -> return result(retryLater = true)
             }
-            remove(setOf(entry.id))
-            if (answer is ApiResult.Ok) onAnswer?.invoke(entry.request, answer.body)
+            val removed = remove(setOf(entry.id)) ?: return result(retryLater = true)
+            // Removed meanwhile = replaced by a newer device write; its answer is stale.
+            if (answer is ApiResult.Ok && removed > 0) onAnswer?.invoke(entry.request, answer.body)
         }
 
         while (true) {
@@ -146,7 +176,7 @@ internal class RequestQueue(context: Context) {
                 }
                 ApiResult.Retry -> return result(retryLater = true)
             }
-            remove(batch.map { it.id }.toSet())
+            remove(batch.map { it.id }.toSet()) ?: return result(retryLater = true)
         }
         return result(retryLater = false)
     }
@@ -200,22 +230,29 @@ internal class RequestQueue(context: Context) {
 
     // ---- Persistence ----
 
-    private fun remove(ids: Set<String>) = synchronized(fileLock) {
+    /**
+     * Removes [ids] from the file and returns how many were still there, or
+     * null when the file could not be saved (the flush must stop, or it would
+     * resend the same request forever). Throws when it cannot be read.
+     */
+    private fun remove(ids: Set<String>): Int? = synchronized(fileLock) {
         val entries = load()
         val kept = entries.filterNot { it.id in ids }
-        if (kept.size != entries.size) save(kept)
+        val removed = entries.size - kept.size
+        if (removed > 0 && !save(kept)) null else removed
     }
 
-    /** A missing, unreadable or corrupt file reads as empty. */
+    /**
+     * A missing file or an unparseable one (corrupt) reads as empty. Throws
+     * [IOException] when the file exists but cannot be read, so callers never
+     * overwrite a queue they could not see.
+     */
+    @Throws(IOException::class)
     private fun load(): List<Entry> {
-        val text = try {
-            AtomicJsonFile.read(file)
-        } catch (e: IOException) {
-            Log.e(TAG, "push queue file unreadable", e)
-            null
-        } ?: return emptyList()
+        val text = AtomicJsonFile.read(file) ?: return emptyList()
         return try {
             val array = JSONArray(text)
+            // Entries this build cannot decode are skipped, so the next save drops them.
             (0 until array.length()).mapNotNull { decode(array.getJSONObject(it)) }
         } catch (e: JSONException) {
             Log.e(TAG, "push queue file corrupt, starting empty", e)
