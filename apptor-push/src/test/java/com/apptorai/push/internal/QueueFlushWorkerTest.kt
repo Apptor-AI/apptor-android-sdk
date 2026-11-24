@@ -102,4 +102,78 @@ class QueueFlushWorkerTest {
         assertEquals(1, kept.runAttemptCount)
         assertEquals(WorkInfo.State.BLOCKED, infos.single { it.id != first.id }.state)
     }
+
+    private fun testWorkManager(): WorkManager {
+        WorkManagerTestInitHelper.initializeTestWorkManager(
+            context,
+            Configuration.Builder().setExecutor(SynchronousExecutor()).build(),
+        )
+        return WorkManager.getInstance(context)
+    }
+
+    @Test
+    fun schedulingAgainWhileAFlushHasNotStartedAddsNothing() {
+        val workManager = testWorkManager()
+        val baseUrl = server.url("/push/v1").toString()
+
+        QueueFlushWorker.schedule(context, baseUrl, "key") // ENQUEUED, waiting for a network
+        QueueFlushWorker.schedule(context, baseUrl, "key")
+        QueueFlushWorker.schedule(context, baseUrl, "key")
+
+        val info = workManager.getWorkInfosForUniqueWork(QueueFlushWorker.UNIQUE_NAME).get().single()
+        assertEquals(WorkInfo.State.ENQUEUED, info.state)
+        assertEquals(0, info.runAttemptCount)
+    }
+
+    @Test
+    fun schedulingAgainBehindABlockedFlushAddsNothing() {
+        val workManager = testWorkManager()
+        val driver = WorkManagerTestInitHelper.getTestDriver(context)!!
+        val baseUrl = server.url("/push/v1").toString()
+        server.enqueue(MockResponse().setResponseCode(503))
+
+        QueueFlushWorker.schedule(context, baseUrl, "key")
+        val first = workManager.getWorkInfosForUniqueWork(QueueFlushWorker.UNIQUE_NAME).get().single()
+        driver.setAllConstraintsMet(first.id) // 503: back in ENQUEUED with runAttemptCount 1
+        QueueFlushWorker.schedule(context, baseUrl, "key") // BLOCKED behind it
+        QueueFlushWorker.schedule(context, baseUrl, "key") // nothing: the BLOCKED one has not started
+        QueueFlushWorker.schedule(context, baseUrl, "key")
+
+        val infos = workManager.getWorkInfosForUniqueWork(QueueFlushWorker.UNIQUE_NAME).get()
+        assertEquals(2, infos.size)
+        assertEquals(1, infos.count { it.state == WorkInfo.State.BLOCKED })
+    }
+
+    @Test
+    fun aColdWorkerWithoutTheSdkStartedHoldsRegistersButSendsEvents() {
+        QueueFlushWorker.hooks = null
+        val state = RegistrationState("tok", "fcm_token", "c-1", true, true, "1", "0.1.0", "14", "en-US", "UTC")
+        val register = QueuedRequest.Register(UUID.randomUUID(), 1, state)
+        RequestQueue(context).enqueue(register)
+        server.enqueue(MockResponse().setResponseCode(204))
+
+        assertEquals(ListenableWorker.Result.success(), worker().startWork().get())
+
+        assertEquals(1, server.requestCount)
+        assertEquals("/push/v1/events", server.takeRequest().path)
+        assertEquals(listOf<QueuedRequest>(register), RequestQueue(context).pending())
+    }
+
+    @Test
+    fun aWorkerInAStartedProcessSendsRegistersWithTheHooksIdentity() {
+        val state = RegistrationState("tok", "fcm_token", "c-1", true, true, "1", "0.1.0", "14", "en-US", "UTC")
+        RequestQueue(context).enqueue(QueuedRequest.Register(UUID.randomUUID(), 1, state))
+        QueueFlushWorker.hooks = QueueFlushWorker.Hooks(identity = { "jwt" }, onAnswer = { _, _ -> })
+        try {
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"identity":"verified","seq":1}"""))
+            server.enqueue(MockResponse().setResponseCode(204))
+            assertEquals(ListenableWorker.Result.success(), worker().startWork().get())
+            val register = server.takeRequest()
+            assertEquals("/push/v1/devices", register.path)
+            assertEquals("jwt", register.getHeader("X-Apptor-Identity"))
+            assertTrue(RequestQueue(context).pending().isEmpty())
+        } finally {
+            QueueFlushWorker.hooks = null
+        }
+    }
 }

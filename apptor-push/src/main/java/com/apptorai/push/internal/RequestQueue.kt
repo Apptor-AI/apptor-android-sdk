@@ -15,9 +15,15 @@ import java.util.UUID
 
 /** One request waiting to be sent. */
 internal sealed class QueuedRequest {
-    data class Register(val installationId: UUID, val seq: Long, val state: RegistrationState) : QueuedRequest()
+    /** [isResync]: sent again after a seq mismatch; its own mismatch is not resent (at most once). */
+    data class Register(
+        val installationId: UUID,
+        val seq: Long,
+        val state: RegistrationState,
+        val isResync: Boolean = false,
+    ) : QueuedRequest()
 
-    data class Logout(val installationId: UUID, val seq: Long) : QueuedRequest()
+    data class Logout(val installationId: UUID, val seq: Long, val isResync: Boolean = false) : QueuedRequest()
 
     /** A receipt or tap. [type] is `received`, `opened` or `dismissed`; [atMillis] is the phone's clock. */
     data class Event(
@@ -35,6 +41,8 @@ internal data class FlushResult(
     val retryLater: Boolean = false,
     /** The answer body (`{ identity, seq }`) of the last register that went through. */
     val registerAnswer: JSONObject? = null,
+    /** Registers were kept back unsent (`holdRegisters`); the next flush of a started SDK sends them. */
+    val heldRegisters: Boolean = false,
 )
 
 /**
@@ -98,6 +106,9 @@ internal class RequestQueue(context: Context) {
      * the answer body, unless that request was replaced in the queue (by a
      * newer register or a logout) while it was in flight. A queue file that
      * cannot be read or written ends the flush with `retryLater`.
+     * [holdRegisters] keeps every register queued and unsent (logouts and
+     * events still go): a worker in a process where the SDK has not started
+     * has no auth handler and no one to act on the answer.
      * Blocking: call it off the main thread.
      */
     fun flush(
@@ -105,9 +116,10 @@ internal class RequestQueue(context: Context) {
         identity: (QueuedRequest.Register) -> String? = { null },
         onAnswer: ((QueuedRequest, JSONObject?) -> Unit)? = null,
         isStopped: () -> Boolean = { false },
+        holdRegisters: Boolean = false,
     ): FlushResult = synchronized(flushLock) {
         try {
-            flushLocked(api, identity, onAnswer, isStopped)
+            flushLocked(api, identity, onAnswer, isStopped, holdRegisters)
         } catch (e: IOException) {
             Log.e(TAG, "push queue file unreadable, flushing later", e)
             FlushResult(retryLater = true)
@@ -119,17 +131,24 @@ internal class RequestQueue(context: Context) {
         identity: (QueuedRequest.Register) -> String?,
         onAnswer: ((QueuedRequest, JSONObject?) -> Unit)?,
         isStopped: () -> Boolean,
+        holdRegisters: Boolean,
     ): FlushResult {
         var sent = 0
         var dropped = 0
+        var held = false
         var registerAnswer: JSONObject? = null
-        fun result(retryLater: Boolean) = FlushResult(sent, dropped, retryLater, registerAnswer)
+        fun result(retryLater: Boolean) = FlushResult(sent, dropped, retryLater, registerAnswer, held)
 
         while (true) {
             if (isStopped()) return result(retryLater = true)
             val entry = synchronized(fileLock) {
                 load().filter { it.request !is QueuedRequest.Event }.minByOrNull { seqOf(it.request) }
             } ?: break
+            if (holdRegisters && entry.request is QueuedRequest.Register) {
+                // Device writes go lowest seq first, so nothing after it is a logout.
+                held = true
+                break
+            }
             val answer = when (val request = entry.request) {
                 is QueuedRequest.Register -> {
                     val body = registerBody(request)
@@ -277,8 +296,9 @@ internal class RequestQueue(context: Context) {
         when (val r = entry.request) {
             is QueuedRequest.Register -> json.put("kind", "register")
                 .put("installationId", r.installationId.toString()).put("seq", r.seq).put("state", r.state.toJson())
+                .put("isResync", r.isResync)
             is QueuedRequest.Logout -> json.put("kind", "logout")
-                .put("installationId", r.installationId.toString()).put("seq", r.seq)
+                .put("installationId", r.installationId.toString()).put("seq", r.seq).put("isResync", r.isResync)
             is QueuedRequest.Event -> json.put("kind", "event")
                 .put("installationId", r.installationId.toString()).put("type", r.type)
                 .put("deliveryId", r.deliveryId.toString()).put("at", r.atMillis)
@@ -290,8 +310,13 @@ internal class RequestQueue(context: Context) {
     private fun decode(json: JSONObject): Entry? = try {
         val installationId = UUID.fromString(json.getString("installationId"))
         val request = when (json.getString("kind")) {
-            "register" -> QueuedRequest.Register(installationId, json.getLong("seq"), RegistrationState.fromJson(json.getJSONObject("state")))
-            "logout" -> QueuedRequest.Logout(installationId, json.getLong("seq"))
+            "register" -> QueuedRequest.Register(
+                installationId,
+                json.getLong("seq"),
+                RegistrationState.fromJson(json.getJSONObject("state")),
+                json.optBoolean("isResync", false),
+            )
+            "logout" -> QueuedRequest.Logout(installationId, json.getLong("seq"), json.optBoolean("isResync", false))
             "event" -> QueuedRequest.Event(installationId, json.getString("type"), UUID.fromString(json.getString("deliveryId")), json.getLong("at"))
             else -> null
         }

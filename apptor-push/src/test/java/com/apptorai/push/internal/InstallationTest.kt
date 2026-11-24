@@ -115,4 +115,35 @@ class InstallationTest {
         val id = Installation.id(context)
         assertEquals(id, UUID.fromString(id.toString()))
     }
+
+    @Test
+    fun resyncAboveTheSentSeqRaisesTheCounterPastTheAnswer() {
+        repeat(3) { Installation.nextSeq(context) } // counter 3, the newest write sent 3
+        assertEquals(51L, Installation.resyncSeq(context, answered = 50, sent = 3))
+        assertEquals(52L, Installation.nextSeq(context))
+    }
+
+    @Test
+    fun resyncBelowTheSentSeqLowersTheCounterToTheAnswerPlusOne() {
+        Installation.raiseSeqTo(context, 2_000)
+        assertEquals(2_001L, Installation.nextSeq(context))
+        assertEquals(6L, Installation.resyncSeq(context, answered = 5, sent = 2_001))
+        assertEquals(7L, Installation.nextSeq(context))
+    }
+
+    @Test
+    fun aLateAnswerToAnOlderWriteNeverMovesTheCounter() {
+        repeat(7) { Installation.nextSeq(context) } // sent 7
+        repeat(3) { Installation.nextSeq(context) } // newer writes 8..10
+        assertEquals(null, Installation.resyncSeq(context, answered = 3, sent = 7))
+        assertEquals(null, Installation.resyncSeq(context, answered = 50, sent = 7))
+        assertEquals(11L, Installation.nextSeq(context))
+    }
+
+    @Test
+    fun anEqualAnswerIsNotAResync() {
+        repeat(4) { Installation.nextSeq(context) }
+        assertEquals(null, Installation.resyncSeq(context, answered = 4, sent = 4))
+        assertEquals(5L, Installation.nextSeq(context))
+    }
 }

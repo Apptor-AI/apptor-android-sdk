@@ -341,4 +341,28 @@ class RequestQueueTest {
         assertEquals(1, sender.sent.size)
         assertTrue(queue.pending().isEmpty())
     }
+
+    @Test
+    fun holdingRegistersSendsLogoutsAndEventsButKeepsTheRegister() {
+        queue.enqueue(QueuedRequest.Logout(installationId, 1))
+        queue.enqueue(register(2))
+        queue.enqueue(event(1))
+        val sender = FakeSender()
+
+        val result = queue.flush(sender, holdRegisters = true)
+
+        assertEquals(listOf("devices/${installationId}/logout", "events"), sender.sent.map { it.path })
+        assertTrue(result.heldRegisters)
+        assertFalse(result.retryLater)
+        assertEquals(listOf<QueuedRequest>(register(2)), queue.pending())
+    }
+
+    @Test
+    fun theResyncFlagSurvivesTheQueueFile() {
+        queue.enqueue(QueuedRequest.Register(installationId, 4, state(), isResync = true))
+        assertEquals(true, (RequestQueue(context).pending().single() as QueuedRequest.Register).isResync)
+        File(context.noBackupFilesDir, RequestQueue.FILE_NAME).delete()
+        queue.enqueue(QueuedRequest.Logout(installationId, 5, isResync = true))
+        assertEquals(true, (RequestQueue(context).pending().single() as QueuedRequest.Logout).isResync)
+    }
 }

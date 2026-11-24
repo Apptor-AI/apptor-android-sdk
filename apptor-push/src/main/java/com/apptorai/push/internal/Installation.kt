@@ -57,6 +57,27 @@ internal object Installation {
         }
     }
 
+    /**
+     * Resyncs to the backend's stored seq after a write [sent] whose answer
+     * [answered] did not match, but only while [sent] is still the newest seq
+     * handed out: once a newer write exists its own answer decides, and this
+     * returns null without touching the counter (so a late answer never
+     * lowers the counter under a newer write). Returns the seq to resend with.
+     *
+     * - Answered above [sent] (the write was stale): `max(current, answered) + 1`.
+     * - Answered below [sent] (an unverified seq more than the backend's window
+     *   above its stored one was refused): `answered + 1`, the one case where
+     *   the counter goes down.
+     */
+    @Throws(IOException::class)
+    fun resyncSeq(context: Context, answered: Long, sent: Long): Long? = synchronized(lock) {
+        val current = load(context)
+        if (current.seq != sent || answered == sent) return null
+        val next = if (answered > sent) maxOf(current.seq, answered) + 1 else maxOf(answered, 0) + 1
+        save(context, current.copy(seq = next))
+        next
+    }
+
     private fun file(context: Context) = File(context.noBackupFilesDir, FILE_NAME)
 
     /** Caller holds the lock. */
