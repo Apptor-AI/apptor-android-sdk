@@ -16,6 +16,10 @@ internal data class StoredInputs(
     val lastSent: RegistrationState? = null,
     val lastSentAt: Long? = null,
     val lastSentInstallationId: UUID? = null,
+    /** `logout()` ran but its request is not queued yet. Saved with the cleared customer, in one write. */
+    val pendingLogout: Boolean = false,
+    /** The seq of the logout queued and not yet confirmed; registers wait until it is. */
+    val logoutInFlight: Long? = null,
 )
 
 /**
@@ -39,6 +43,8 @@ internal class EngineStore(context: Context) {
                 lastSent = json.optJSONObject("lastSent")?.let { RegistrationState.fromJson(it) },
                 lastSentAt = if (json.has("lastSentAt")) json.getLong("lastSentAt") else null,
                 lastSentInstallationId = json.optStringOrNull("lastSentInstallationId")?.let(UUID::fromString),
+                pendingLogout = json.optBoolean("pendingLogout", false),
+                logoutInFlight = if (json.has("logoutInFlight")) json.getLong("logoutInFlight") else null,
             )
         } catch (e: JSONException) {
             ApptorLog.error("push state file corrupt, starting empty", e)
@@ -59,6 +65,8 @@ internal class EngineStore(context: Context) {
             .putOpt("lastSent", inputs.lastSent?.toJson())
             .putOpt("lastSentAt", inputs.lastSentAt)
             .putOpt("lastSentInstallationId", inputs.lastSentInstallationId?.toString())
+            .put("pendingLogout", inputs.pendingLogout)
+            .putOpt("logoutInFlight", inputs.logoutInFlight)
         return try {
             AtomicJsonFile.write(file, json.toString())
             true

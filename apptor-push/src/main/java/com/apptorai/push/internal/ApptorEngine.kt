@@ -31,6 +31,14 @@ import java.util.concurrent.TimeoutException
  *   backend's window was refused. Either way the counter becomes stored+1 and
  *   the current state is sent once more, but only when the answered write is
  *   still the newest one ([Installation.resyncSeq]). Equal: applied.
+ * - A logout is durable and confirmed before anything follows it: `logout()`
+ *   saves `pendingLogout` with the cleared customer in one write; the owed
+ *   logout is queued before any register; while it is unconfirmed
+ *   (`logoutInFlight`) no register is queued, so its answer is still the
+ *   newest write and a mismatch can be resent once. Once it is confirmed
+ *   (applied, resent once, or dropped by the server) the current state is
+ *   always registered again, changed or not: the backend cleared the
+ *   device's token on logout.
  */
 internal class ApptorEngine(
     context: Context,
@@ -54,17 +62,18 @@ internal class ApptorEngine(
     val hooks = QueueFlushWorker.Hooks(
         identity = ::identityFor,
         onAnswer = { request, body -> executor.execute { handleAnswer(request, body) } },
+        onDropped = { request -> executor.execute { if (request is QueuedRequest.Logout) logoutConfirmed(request) } },
     )
 
     fun start() = executor.execute {
-        loadInputs()
-        scheduleFlush() // whatever a cold worker held back, or a previous launch left
+        if (loadInputs()) recoverLostLogoutAnswer()
+        scheduleFlushIfQueued() // whatever a cold worker held back, or a previous launch left
         registerIfNeeded(periodic = true)
     }
 
     fun onForeground() = executor.execute {
         registerIfNeeded(periodic = true)
-        scheduleFlush()
+        scheduleFlushIfQueued()
     }
 
     fun setCustomer(customerId: String) = executor.execute {
@@ -100,20 +109,14 @@ internal class ApptorEngine(
     }
 
     /**
-     * Queues the logout with the next seq and clears the customer. The device
-     * stays registered: the current state (now without a customer, with the
-     * app's own push consent) is registered again right after it.
+     * Clears the customer and records the logout as owed, in one write, then
+     * queues it. The device stays registered: once the logout is confirmed,
+     * the current state (no customer, the app's own push consent) is
+     * registered again.
      */
     fun logout() = executor.execute {
-        if (!update("logout") { it.copy(customerId = null) }) return@execute
-        val request = try {
-            QueuedRequest.Logout(Installation.id(context), Installation.nextSeq(context))
-        } catch (e: IOException) {
-            ApptorLog.error("Apptor.logout: the installation id is unavailable; the logout is not sent", e)
-            return@execute
-        }
-        if (queue.enqueue(request)) scheduleFlush()
-        registerIfNeeded(periodic = false)
+        if (!update("logout") { it.copy(customerId = null, pendingLogout = true) }) return@execute
+        registerIfNeeded(periodic = false) // queues the owed logout first
     }
 
     fun shutdown() {
@@ -157,8 +160,54 @@ internal class ApptorEngine(
         timezone = TimeZone.getDefault().id,
     )
 
-    private fun registerIfNeeded(periodic: Boolean) {
+    /**
+     * Queues the owed logout with the next seq. The flag is cleared only once
+     * it is queued, so a storage failure or a crash before that leaves it
+     * owed for the next call or the next launch.
+     */
+    private fun sendPendingLogout() {
+        if (!inputs.pendingLogout) return
+        val request = try {
+            QueuedRequest.Logout(Installation.id(context), Installation.nextSeq(context))
+        } catch (e: IOException) {
+            ApptorLog.warn("Apptor.logout: the installation id is unavailable; the logout is kept and sent later")
+            return
+        }
+        if (!queue.enqueue(request)) {
+            ApptorLog.warn("Apptor.logout: the logout could not be queued; it is kept and sent later")
+            return
+        }
+        inputs = inputs.copy(pendingLogout = false, logoutInFlight = request.seq)
+        store.save(inputs)
+        scheduleFlush()
+    }
+
+    /**
+     * A logout recorded as in flight that is no longer queued went out, but
+     * its answer was never handled (the process died first). Its outcome is
+     * unknown, so it is owed again.
+     */
+    private fun recoverLostLogoutAnswer() {
+        val seq = inputs.logoutInFlight ?: return
+        val stillQueued = queue.pending().any { it is QueuedRequest.Logout && it.seq == seq }
+        if (stillQueued) return
+        inputs = inputs.copy(pendingLogout = true, logoutInFlight = null)
+        store.save(inputs)
+    }
+
+    /** The logout [request] is settled: applied, resent once already, or refused for good. */
+    private fun logoutConfirmed(request: QueuedRequest.Logout) {
+        if (!loadInputs() || inputs.logoutInFlight != request.seq) return // a newer logout decides
+        inputs = inputs.copy(logoutInFlight = null)
+        store.save(inputs)
+        registerIfNeeded(periodic = false, force = true)
+    }
+
+    /** [force]: register even when the state did not change (after a logout). */
+    private fun registerIfNeeded(periodic: Boolean, force: Boolean = false) {
         if (!loadInputs()) return
+        sendPendingLogout()
+        if (inputs.pendingLogout || inputs.logoutInFlight != null) return // registers wait for the logout
         val state = currentState()
         if (state.token == null) {
             ApptorLog.debug("no push token yet; the register waits for Apptor.setPushToken")
@@ -179,7 +228,7 @@ internal class ApptorEngine(
                 elapsed >= RESEND_INTERVAL_MILLIS || elapsed < 0 // a clock moved back counts as due
             }
         }
-        if (!changed && !due) return
+        if (!changed && !due && !force) return
         enqueueRegister(id, state, isResync = false) { Installation.nextSeq(context) }
     }
 
@@ -195,6 +244,10 @@ internal class ApptorEngine(
         inputs = inputs.copy(lastSent = state, lastSentAt = deps.clock(), lastSentInstallationId = id)
         store.save(inputs)
         scheduleFlush()
+    }
+
+    private fun scheduleFlushIfQueued() {
+        if (queue.pending().isNotEmpty()) scheduleFlush()
     }
 
     private fun scheduleFlush() {
@@ -235,7 +288,9 @@ internal class ApptorEngine(
     // ---- Answers (engine thread) ----
 
     private fun handleAnswer(request: QueuedRequest, body: JSONObject?) {
-        if (body == null || !loadInputs()) return
+        if (!loadInputs()) return
+        if (request is QueuedRequest.Logout) return handleLogoutAnswer(request, body)
+        if (body == null) return
         when (request) {
             is QueuedRequest.Register -> {
                 if (body.optString("identity") == "anonymous" && !request.state.customerId.isNullOrBlank()) {
@@ -246,6 +301,7 @@ internal class ApptorEngine(
                 }
                 val stored = answeredSeq(body) ?: return
                 if (!shouldResync(stored, request.seq, request.isResync, request.installationId)) return
+                if (inputs.pendingLogout || inputs.logoutInFlight != null) return // the logout goes first; its register follows
                 val state = currentState()
                 if (state.token == null) return
                 ApptorLog.info("register not applied (stored seq $stored, sent ${request.seq}); sending it again")
@@ -253,26 +309,38 @@ internal class ApptorEngine(
                     Installation.resyncSeq(context, stored, request.seq)
                 }
             }
-            is QueuedRequest.Logout -> {
-                val stored = answeredSeq(body) ?: return
-                if (!shouldResync(stored, request.seq, request.isResync, request.installationId)) return
-                ApptorLog.info("logout not applied (stored seq $stored, sent ${request.seq}); sending it again")
-                val seq = try {
-                    Installation.resyncSeq(context, stored, request.seq) ?: return // a newer write decides
-                } catch (e: IOException) {
-                    ApptorLog.error("the installation seq is unavailable; the logout was not sent again", e)
-                    return
-                }
-                if (!queue.enqueue(QueuedRequest.Logout(request.installationId, seq, isResync = true))) return
-                scheduleFlush()
-                // The resent logout replaced any register queued behind it and
-                // clears the device again: register the current state after it.
-                val state = currentState()
-                if (state.token == null) return
-                enqueueRegister(request.installationId, state, isResync = true) { Installation.nextSeq(context) }
-            }
+            is QueuedRequest.Logout -> Unit
             is QueuedRequest.Event -> Unit
         }
+    }
+
+    /**
+     * The answer to the logout in flight. A mismatch is resent once as a
+     * logout; it can be, because no register was queued behind it, so it is
+     * still the newest write. Anything else confirms it.
+     */
+    private fun handleLogoutAnswer(request: QueuedRequest.Logout, body: JSONObject?) {
+        if (inputs.logoutInFlight != request.seq) return // a newer logout decides
+        val stored = body?.let(::answeredSeq)
+        if (stored != null && shouldResync(stored, request.seq, request.isResync, request.installationId)) {
+            val seq = try {
+                Installation.resyncSeq(context, stored, request.seq)
+            } catch (e: IOException) {
+                ApptorLog.error("the installation seq is unavailable; the logout was not sent again", e)
+                null
+            }
+            if (seq != null) {
+                val resend = QueuedRequest.Logout(request.installationId, seq, isResync = true)
+                if (queue.enqueue(resend)) {
+                    ApptorLog.info("logout not applied (stored seq $stored, sent ${request.seq}); sending it again")
+                    inputs = inputs.copy(logoutInFlight = seq)
+                    store.save(inputs)
+                    scheduleFlush()
+                    return
+                }
+            }
+        }
+        logoutConfirmed(request)
     }
 
     private fun answeredSeq(body: JSONObject): Long? {

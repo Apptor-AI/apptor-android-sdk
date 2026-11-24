@@ -419,4 +419,102 @@ class ApptorRegistrationTest {
         assertFalse(Apptor.handleNotificationIntent(Intent()))
         assertTrue(Apptor.handleNotificationIntent(Intent().putExtra("apptor", """{"v":1}""")))
     }
+
+    // ---- Logout: confirmed, resent, forced re-register, durable ----
+
+    private fun paths() = synchronized(sent) { sent.filter { it.path != "events" }.map { if (it.path.endsWith("/logout")) "logout" else "register" } }
+
+    @Test
+    fun aLogoutAnsweredWithALowerSeqIsResentBeforeTheRegisterFollows() {
+        answer = { s -> if (s.path.endsWith("/logout")) ok(1, "anonymous") else ok(s.body.getLong("seq"), "verified") }
+        init()
+        Apptor.setPushToken("tok") // 1
+        idle()
+        Apptor.setCustomer("C1") // 2
+        idle()
+        Apptor.logout() // 3 -> answered 1 -> resent as 2 -> then the register
+        idle()
+
+        assertEquals(listOf("register", "register", "logout", "logout", "register"), paths())
+        val logouts = synchronized(sent) { sent.filter { it.path.endsWith("/logout") }.map { it.body.getLong("seq") } }
+        assertEquals(listOf(3L, 2L), logouts)
+        val last = registers().last()
+        assertFalse(last.body.has("customerId"))
+        assertTrue(last.body.getLong("seq") > 2L)
+    }
+
+    @Test
+    fun aLogoutWithNoCustomerIsStillFollowedByARegister() {
+        init()
+        Apptor.setPushToken("tok")
+        idle()
+        Apptor.logout()
+        idle()
+        Apptor.logout()
+        idle()
+        assertEquals(listOf("register", "logout", "register", "logout", "register"), paths())
+        val seqs = synchronized(sent) { sent.map { it.body.getLong("seq") } }
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), seqs)
+    }
+
+    @Test
+    fun aDroppedLogoutStillLetsTheRegisterFollow() {
+        answer = { s -> if (s.path.endsWith("/logout")) MockResponse().setResponseCode(400) else ok(s.body.getLong("seq"), "verified") }
+        init()
+        Apptor.setPushToken("tok")
+        idle()
+        Apptor.logout()
+        idle()
+        assertEquals(listOf("register", "logout", "register"), paths())
+    }
+
+    @Test
+    fun aLogoutThatCouldNotBeQueuedIsSentOnTheNextInitialize() {
+        init()
+        Apptor.setPushToken("tok")
+        idle()
+        Apptor.setCustomer("C1")
+        idle()
+        val queueFile = File(context.noBackupFilesDir, RequestQueue.FILE_NAME)
+        queueFile.writeText("[]")
+        queueFile.setReadable(false)
+        Apptor.logout() // the queue cannot be read: nothing is queued
+        idle()
+        assertEquals(listOf("register", "register"), paths())
+
+        queueFile.setReadable(true)
+        restart()
+
+        assertEquals(listOf("register", "register", "logout", "register"), paths())
+        assertFalse(registers().last().body.has("customerId"))
+    }
+
+    @Test
+    fun aLogoutWhoseAnswerWasLostIsSentAgainOnTheNextInitialize() {
+        // The process died after the logout went out but before its answer was handled.
+        init()
+        Apptor.setPushToken("tok")
+        idle()
+        val store = EngineStore(context)
+        Apptor.resetForTesting()
+        store.save(store.load().copy(logoutInFlight = 99))
+        Apptor.testDependencies = EngineDependencies(clock = { now }, authTimeoutMillis = 300, flushExecutor = SerialExecutor("f2"))
+        init()
+        assertEquals(listOf("register", "logout", "register"), paths())
+    }
+
+    // ---- Foreground ----
+
+    @Test
+    fun aRotationIsNotAForeground() {
+        init()
+        Apptor.setPushToken("tok")
+        idle()
+        val activity = Robolectric.buildActivity(Activity::class.java).setup()
+        idle()
+        now += 25 * 60 * 60 * 1000L
+        activity.recreate()
+        idle()
+        assertEquals(1, registers().size)
+    }
 }

@@ -145,10 +145,13 @@ class QueueFlushWorkerTest {
     }
 
     @Test
-    fun aColdWorkerWithoutTheSdkStartedHoldsRegistersButSendsEvents() {
+    fun aColdWorkerWithoutTheSdkStartedHoldsDeviceWritesButSendsEvents() {
         QueueFlushWorker.hooks = null
         val state = RegistrationState("tok", "fcm_token", "c-1", true, true, "1", "0.1.0", "14", "en-US", "UTC")
-        val register = QueuedRequest.Register(UUID.randomUUID(), 1, state)
+        val id = UUID.randomUUID()
+        val logout = QueuedRequest.Logout(id, 1)
+        val register = QueuedRequest.Register(id, 2, state)
+        RequestQueue(context).enqueue(logout)
         RequestQueue(context).enqueue(register)
         server.enqueue(MockResponse().setResponseCode(204))
 
@@ -156,7 +159,7 @@ class QueueFlushWorkerTest {
 
         assertEquals(1, server.requestCount)
         assertEquals("/push/v1/events", server.takeRequest().path)
-        assertEquals(listOf<QueuedRequest>(register), RequestQueue(context).pending())
+        assertEquals(listOf(logout, register), RequestQueue(context).pending())
     }
 
     @Test

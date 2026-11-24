@@ -343,18 +343,26 @@ class RequestQueueTest {
     }
 
     @Test
-    fun holdingRegistersSendsLogoutsAndEventsButKeepsTheRegister() {
+    fun holdingDeviceWritesSendsOnlyEvents() {
         queue.enqueue(QueuedRequest.Logout(installationId, 1))
         queue.enqueue(register(2))
         queue.enqueue(event(1))
         val sender = FakeSender()
 
-        val result = queue.flush(sender, holdRegisters = true)
+        val result = queue.flush(sender, holdDeviceWrites = true)
 
-        assertEquals(listOf("devices/${installationId}/logout", "events"), sender.sent.map { it.path })
-        assertTrue(result.heldRegisters)
+        assertEquals(listOf("events"), sender.sent.map { it.path })
+        assertTrue(result.heldDeviceWrites)
         assertFalse(result.retryLater)
-        assertEquals(listOf<QueuedRequest>(register(2)), queue.pending())
+        assertEquals(listOf(QueuedRequest.Logout(installationId, 1), register(2)), queue.pending())
+    }
+
+    @Test
+    fun aDroppedDeviceWriteIsReported() {
+        queue.enqueue(QueuedRequest.Logout(installationId, 1))
+        val dropped = mutableListOf<QueuedRequest>()
+        queue.flush(FakeSender { ApiResult.Drop }, onDropped = { dropped += it })
+        assertEquals(listOf<QueuedRequest>(QueuedRequest.Logout(installationId, 1)), dropped)
     }
 
     @Test

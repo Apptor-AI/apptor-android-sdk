@@ -4,16 +4,30 @@ import android.app.Activity
 import android.app.Application
 import android.os.Bundle
 
-/** Calls [onForeground] each time the started-activity count goes from 0 to 1. Main thread only. */
+/**
+ * Calls [onForeground] each time the started-activity count goes from 0 to 1.
+ * An activity stopped for a configuration change (a rotation) keeps its
+ * place in the count, and its recreated start is not counted again, so a
+ * rotation is not a foreground. Main thread only.
+ */
 internal class ForegroundTracker(private val onForeground: () -> Unit) : Application.ActivityLifecycleCallbacks {
     private var started = 0
+    private var changingConfigurations = 0
 
     override fun onActivityStarted(activity: Activity) {
+        if (changingConfigurations > 0) {
+            changingConfigurations-- // the recreated activity of a configuration change
+            return
+        }
         started++
         if (started == 1) onForeground()
     }
 
     override fun onActivityStopped(activity: Activity) {
+        if (activity.isChangingConfigurations) {
+            changingConfigurations++
+            return
+        }
         if (started > 0) started--
     }
 

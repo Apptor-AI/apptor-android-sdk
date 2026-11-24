@@ -41,8 +41,8 @@ internal data class FlushResult(
     val retryLater: Boolean = false,
     /** The answer body (`{ identity, seq }`) of the last register that went through. */
     val registerAnswer: JSONObject? = null,
-    /** Registers were kept back unsent (`holdRegisters`); the next flush of a started SDK sends them. */
-    val heldRegisters: Boolean = false,
+    /** Device writes were kept back unsent (`holdDeviceWrites`); the next flush of a started SDK sends them. */
+    val heldDeviceWrites: Boolean = false,
 )
 
 /**
@@ -106,8 +106,10 @@ internal class RequestQueue(context: Context) {
      * the answer body, unless that request was replaced in the queue (by a
      * newer register or a logout) while it was in flight. A queue file that
      * cannot be read or written ends the flush with `retryLater`.
-     * [holdRegisters] keeps every register queued and unsent (logouts and
-     * events still go): a worker in a process where the SDK has not started
+     * [onDropped] is told about every device write the server refused for
+     * good (Drop), under the same not-replaced rule.
+     * [holdDeviceWrites] keeps every register and logout queued and unsent
+     * (events still go): a worker in a process where the SDK has not started
      * has no auth handler and no one to act on the answer.
      * Blocking: call it off the main thread.
      */
@@ -116,10 +118,11 @@ internal class RequestQueue(context: Context) {
         identity: (QueuedRequest.Register) -> String? = { null },
         onAnswer: ((QueuedRequest, JSONObject?) -> Unit)? = null,
         isStopped: () -> Boolean = { false },
-        holdRegisters: Boolean = false,
+        holdDeviceWrites: Boolean = false,
+        onDropped: ((QueuedRequest) -> Unit)? = null,
     ): FlushResult = synchronized(flushLock) {
         try {
-            flushLocked(api, identity, onAnswer, isStopped, holdRegisters)
+            flushLocked(api, identity, onAnswer, onDropped, isStopped, holdDeviceWrites)
         } catch (e: IOException) {
             Log.e(TAG, "push queue file unreadable, flushing later", e)
             FlushResult(retryLater = true)
@@ -130,8 +133,9 @@ internal class RequestQueue(context: Context) {
         api: RequestSender,
         identity: (QueuedRequest.Register) -> String?,
         onAnswer: ((QueuedRequest, JSONObject?) -> Unit)?,
+        onDropped: ((QueuedRequest) -> Unit)?,
         isStopped: () -> Boolean,
-        holdRegisters: Boolean,
+        holdDeviceWrites: Boolean,
     ): FlushResult {
         var sent = 0
         var dropped = 0
@@ -144,8 +148,7 @@ internal class RequestQueue(context: Context) {
             val entry = synchronized(fileLock) {
                 load().filter { it.request !is QueuedRequest.Event }.minByOrNull { seqOf(it.request) }
             } ?: break
-            if (holdRegisters && entry.request is QueuedRequest.Register) {
-                // Device writes go lowest seq first, so nothing after it is a logout.
+            if (holdDeviceWrites) {
                 held = true
                 break
             }
@@ -177,6 +180,7 @@ internal class RequestQueue(context: Context) {
             val removed = remove(setOf(entry.id)) ?: return result(retryLater = true)
             // Removed meanwhile = replaced by a newer device write; its answer is stale.
             if (answer is ApiResult.Ok && removed > 0) onAnswer?.invoke(entry.request, answer.body)
+            if (answer == ApiResult.Drop && removed > 0) onDropped?.invoke(entry.request)
         }
 
         while (true) {

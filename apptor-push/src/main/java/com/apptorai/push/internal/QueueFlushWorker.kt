@@ -26,8 +26,9 @@ import java.util.concurrent.TimeUnit
  * WorkManager starts in a fresh process (before `Apptor.initialize`) can
  * still send. What it cannot have there is the app's auth handler (the
  * identity token is minted fresh, never stored) or the SDK to act on the
- * answer, so such a cold worker holds every register back and sends only
- * logouts and events; `initialize` schedules a flush that sends the rest.
+ * answer (a seq resync, or the register that must follow a logout), so
+ * such a cold worker holds every register and logout back and sends only
+ * events; `initialize` schedules a flush that sends the rest.
  */
 internal class QueueFlushWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
@@ -45,6 +46,7 @@ internal class QueueFlushWorker(context: Context, params: WorkerParameters) : Wo
     class Hooks(
         val identity: (QueuedRequest.Register) -> String?,
         val onAnswer: (QueuedRequest, JSONObject?) -> Unit,
+        val onDropped: (QueuedRequest) -> Unit = {},
     )
 
     companion object {
@@ -65,10 +67,11 @@ internal class QueueFlushWorker(context: Context, params: WorkerParameters) : Wo
                 identity = { current?.identity?.invoke(it) },
                 onAnswer = current?.onAnswer,
                 isStopped = isStopped,
-                holdRegisters = current == null,
+                holdDeviceWrites = current == null,
+                onDropped = current?.onDropped,
             )
-            if (result.heldRegisters) {
-                Log.i(TAG, "push registers kept queued until Apptor.initialize runs in this process")
+            if (result.heldDeviceWrites) {
+                Log.i(TAG, "push device writes kept queued until Apptor.initialize runs in this process")
             }
             return result
         }
