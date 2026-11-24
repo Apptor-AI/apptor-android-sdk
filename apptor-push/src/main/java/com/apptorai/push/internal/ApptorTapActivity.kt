@@ -16,14 +16,15 @@ import com.apptorai.push.Apptor
  * thread, at most once per delivery), then the app's
  * `ApptorOptions.urlHandler` is offered the link. When there is no link, no
  * handler, or it returns false, the app's launcher activity is started with
- * the link as its data and [EXTRA_DELIVERY_ID] (which
- * `Apptor.handleNotificationIntent` recognises). The SDK never opens a link
+ * the link as its data, [EXTRA_DELIVERY_ID] and a one-time [EXTRA_TAP_TOKEN]
+ * (which `Apptor.handleNotificationIntent` checks). The SDK never opens a link
  * with `ACTION_VIEW` itself. It reads only its own extras, and a link is
  * handed out only when it parses as a URI with a scheme.
  */
 internal class ApptorTapActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lastContext = applicationContext
         try {
             if (savedInstanceState == null) onTap(intent)
         } catch (e: Exception) {
@@ -59,7 +60,9 @@ internal class ApptorTapActivity : Activity() {
         }
         launch.data = link
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        launch.putExtra(EXTRA_DELIVERY_ID, deliveryId ?: "")
+        val id = deliveryId ?: ""
+        launch.putExtra(EXTRA_DELIVERY_ID, id)
+        launch.putExtra(EXTRA_TAP_TOKEN, TapTokens.issue(this, id))
         try {
             startActivity(launch)
         } catch (e: ActivityNotFoundException) {
@@ -70,6 +73,11 @@ internal class ApptorTapActivity : Activity() {
     companion object {
         const val EXTRA_DELIVERY_ID = "com.apptorai.push.DELIVERY_ID"
         const val EXTRA_LINK = "com.apptorai.push.LINK"
+        const val EXTRA_TAP_TOKEN = "com.apptorai.push.TAP_TOKEN"
+
+        /** For `Apptor.handleNotificationIntent` (which takes no Context) when the SDK has not started. */
+        @Volatile
+        var lastContext: android.content.Context? = null
 
         /** Null unless [raw] parses as a URI with a scheme. */
         fun linkUri(raw: String?): Uri? {

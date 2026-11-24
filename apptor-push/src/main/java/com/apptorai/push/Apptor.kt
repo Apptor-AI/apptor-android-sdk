@@ -14,6 +14,8 @@ import com.apptorai.push.internal.PushEvents
 import com.apptorai.push.internal.PushPayload
 import com.apptorai.push.internal.QueueFlushWorker
 import com.apptorai.push.internal.ReceiveConfig
+import com.apptorai.push.internal.RecentDeliveries
+import com.apptorai.push.internal.TapTokens
 import com.google.firebase.messaging.RemoteMessage
 
 /** What kind of push token [Apptor.setPushToken] is given. */
@@ -123,9 +125,11 @@ object Apptor {
     /**
      * Call from `FirebaseMessagingService.onMessageReceived`, before your
      * other providers. False when the message is not Apptor's: nothing was
-     * done, handle it yourself. Otherwise draws it (on
+     * done, handle it yourself. Otherwise returns true, and the
+     * first time a delivery arrives draws it (on
      * `ApptorOptions.notificationChannelId`, unless the OS would not show
-     * it), reports its receipt once per delivery, and returns true.
+     * it) and reports its receipt; a redelivery is ignored. It never throws
+     * for an Apptor message.
      *
      * Blocking for up to about 10 s while the image downloads: call it from
      * the service's own (background) thread, as FCM does. Called on the main
@@ -138,24 +142,45 @@ object Apptor {
      */
     fun handleMessage(context: Context, message: RemoteMessage): Boolean {
         val payload = PushPayload.parse(message.data) ?: return false
-        val app = context.applicationContext
-        val options = engine?.options ?: ReceiveConfig.load(app).let {
-            ApptorOptions(notificationChannelId = it.channelId, notificationChannelName = it.channelName)
+        try {
+            receive(context.applicationContext, payload)
+        } catch (e: Exception) {
+            ApptorLog.error("the push could not be handled", e) // never into the app's onMessageReceived
+        }
+        return true
+    }
+
+    private fun receive(app: Context, payload: PushPayload) {
+        // Once per delivery: a redelivery (FCM may) after the notification was dismissed or tapped is not drawn again.
+        val firstTime = try {
+            RecentDeliveries.markIfNew(app, "${PushEvents.DRAWN}:${payload.deliveryId}")
+        } catch (e: Exception) {
+            true
+        }
+        if (!firstTime) {
+            ApptorLog.debug("push delivery already handled; ignored")
+            return
         }
         val deliveryId = payload.deliveryUUID
-        if (deliveryId == null) {
-            ApptorLog.warn("the push delivery id is not a UUID; it is drawn but its receipt is not reported")
-        } else if (NotificationRenderer.isMainThread()) {
-            PushEvents.recordAsync(app, PushEvents.RECEIVED, deliveryId)
-        } else {
-            PushEvents.record(app, PushEvents.RECEIVED, deliveryId)
+        try {
+            if (deliveryId == null) {
+                ApptorLog.warn("the push delivery id is not a UUID; it is drawn but its receipt is not reported")
+            } else if (NotificationRenderer.isMainThread()) {
+                PushEvents.recordAsync(app, PushEvents.RECEIVED, deliveryId)
+            } else {
+                PushEvents.record(app, PushEvents.RECEIVED, deliveryId)
+            }
+        } catch (e: Exception) {
+            ApptorLog.error("the push receipt could not be recorded", e)
         }
         try {
+            val options = engine?.options ?: ReceiveConfig.load(app).let {
+                ApptorOptions(notificationChannelId = it.channelId, notificationChannelName = it.channelName)
+            }
             NotificationRenderer.show(app, payload, options)
         } catch (e: Exception) {
             ApptorLog.error("the push could not be drawn", e)
         }
-        return true
     }
 
     /**
@@ -165,22 +190,36 @@ object Apptor {
      * (and `ApptorOptions.urlHandler` did not open it), for you to route to.
      *
      * A tap on a notification the SDK drew has already been reported (by the
-     * SDK's own tap activity, which then started your launcher activity), so
-     * this only recognises it. A tap on one the system drew from an `apptor`
-     * data field is reported here, once per delivery. Any other intent:
-     * false, and nothing is done.
+     * SDK's own tap activity, which then started your launcher activity with
+     * a one-time token), so this only recognises it, and only once: the
+     * token is spent by the check. A tap on one the system drew from an
+     * `apptor` data field is reported here, once per delivery. Any other
+     * intent: false, and nothing is done.
+     *
+     * A true result does not make `intent.data` trusted: your launcher
+     * activity is exported, so validate the URL (scheme, host, path) before
+     * acting on it, exactly as you would for any deep link.
      */
     fun handleNotificationIntent(intent: Intent?): Boolean {
         if (intent == null) return false
-        val (tapped, raw) = try {
-            intent.hasExtra(ApptorTapActivity.EXTRA_DELIVERY_ID) to intent.getStringExtra(PushPayload.KEY)
-        } catch (e: RuntimeException) {
-            return false // extras that cannot be unparcelled are not ours
+        return try {
+            recognise(intent)
+        } catch (e: Exception) {
+            false // extras that cannot be unparcelled, or storage trouble: not ours
         }
-        if (tapped) return true
-        val payload = PushPayload.parseJson(raw) ?: return false
-        val deliveryId = payload.deliveryUUID ?: return true
+    }
+
+    private fun recognise(intent: Intent): Boolean {
         val running = engine
+        val context = running?.context ?: ApptorTapActivity.lastContext
+        val launchedFor = intent.getStringExtra(ApptorTapActivity.EXTRA_DELIVERY_ID)
+        if (launchedFor != null && context != null &&
+            TapTokens.consume(context, launchedFor, intent.getStringExtra(ApptorTapActivity.EXTRA_TAP_TOKEN))
+        ) {
+            return true
+        }
+        val payload = PushPayload.parseJson(intent.getStringExtra(PushPayload.KEY)) ?: return false
+        val deliveryId = payload.deliveryUUID ?: return true
         if (running == null) {
             ApptorLog.warn("Apptor.handleNotificationIntent called before Apptor.initialize; the tap is not reported")
         } else {

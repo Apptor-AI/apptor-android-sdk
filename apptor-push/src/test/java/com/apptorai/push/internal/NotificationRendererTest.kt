@@ -21,6 +21,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import android.content.ContextWrapper
+import android.content.res.Resources
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
+import android.net.Uri
+import android.os.Bundle
 import java.io.ByteArrayInputStream
 
 @RunWith(RobolectricTestRunner::class)
@@ -89,6 +97,78 @@ class NotificationRendererTest {
         assertEquals(ApptorTapActivity::class.java.name, intent.component!!.className)
         assertEquals(did, intent.getStringExtra(ApptorTapActivity.EXTRA_DELIVERY_ID))
         assertEquals("myapp://offer/1", intent.getStringExtra(ApptorTapActivity.EXTRA_LINK))
+        // Its own data, so two deliveries whose ids share a hash never share one PendingIntent.
+        assertEquals(Uri.fromParts("apptor", did, null), intent.data)
+    }
+
+    // ---- The small icon ----
+
+    private fun setMetaData(icon: Int) {
+        val info = shadowOf(context.packageManager).getInternalMutablePackageInfo(context.packageName).applicationInfo!!
+        info.metaData = Bundle().apply { putInt(NotificationRenderer.ICON_META_DATA, icon) }
+    }
+
+    /**
+     * The framework has no adaptive icon resource on API 26 and a library's
+     * unit tests have no resources of their own, so [adaptive] (a real
+     * framework resource) is made to load as an AdaptiveIconDrawable, the
+     * way an app's `mipmap-anydpi-v26` launcher icon does.
+     */
+    private val adaptive = android.R.mipmap.sym_def_app_icon
+
+    private fun withAdaptiveIcon(): Context = object : ContextWrapper(context) {
+        private val resources = object : Resources(context.assets, context.resources.displayMetrics, context.resources.configuration) {
+            override fun getDrawable(id: Int, theme: Resources.Theme?): Drawable =
+                if (id == adaptive) AdaptiveIconDrawable(ColorDrawable(), ColorDrawable()) else super.getDrawable(id, theme)
+        }
+
+        override fun getResources(): Resources = resources
+    }
+
+    @Test
+    @Config(sdk = [26])
+    fun onApi26AnAdaptiveAppIconIsNotUsedAsTheSmallIcon() {
+        context.applicationInfo.icon = adaptive
+        assertEquals(android.R.drawable.sym_def_app_icon, NotificationRenderer.smallIcon(withAdaptiveIcon()))
+    }
+
+    @Test
+    @Config(sdk = [26])
+    fun onApi26AnAdaptiveMetaDataIconFallsBackToAPlainAppIcon() {
+        setMetaData(adaptive)
+        context.applicationInfo.icon = android.R.drawable.ic_dialog_info
+        assertEquals(android.R.drawable.ic_dialog_info, NotificationRenderer.smallIcon(withAdaptiveIcon()))
+    }
+
+    @Test
+    @Config(sdk = [26])
+    fun onApi26APlainIconIsUsedAndTheNotificationPosts() {
+        context.applicationInfo.icon = android.R.drawable.ic_dialog_info
+        assertEquals(android.R.drawable.ic_dialog_info, NotificationRenderer.smallIcon(withAdaptiveIcon()))
+        assertTrue(NotificationRenderer.show(context, payload(), ApptorOptions()))
+        assertEquals(android.R.drawable.ic_dialog_info, posted().single().smallIcon.resId)
+    }
+
+    @Test
+    @Config(sdk = [26])
+    fun onApi26AMissingIconResourceIsNotUsed() {
+        setMetaData(0x7f0fffff)
+        context.applicationInfo.icon = 0x7f0ffffe
+        NotificationRenderer.show(context, payload(), ApptorOptions())
+        assertEquals(android.R.drawable.sym_def_app_icon, posted().single().smallIcon.resId)
+    }
+
+    @Test
+    fun aPlainMetaDataIconIsUsed() {
+        setMetaData(android.R.drawable.ic_dialog_email)
+        NotificationRenderer.show(context, payload(), ApptorOptions())
+        assertEquals(android.R.drawable.ic_dialog_email, posted().single().smallIcon.resId)
+    }
+
+    @Test
+    fun aboveApi26AnAdaptiveAppIconIsKept() {
+        context.applicationInfo.icon = adaptive
+        assertEquals(adaptive, NotificationRenderer.smallIcon(withAdaptiveIcon()))
     }
 
     @Test
@@ -103,7 +183,8 @@ class NotificationRendererTest {
     fun aFetchedImageIsShownAsABigPicture() {
         NotificationRenderer.imageFetcher = ImageFetcher { Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888) }
         NotificationRenderer.show(context, payload(image = "https://cdn.example.com/a.png"), ApptorOptions())
-        assertNotNull(posted().single().extras.get(NotificationCompat.EXTRA_PICTURE))
+        val picture = posted().single().extras.get(NotificationCompat.EXTRA_PICTURE) as Bitmap
+        assertEquals(10, picture.width)
     }
 
     @Test

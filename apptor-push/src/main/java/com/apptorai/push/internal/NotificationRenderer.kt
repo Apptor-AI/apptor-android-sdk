@@ -8,7 +8,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.content.res.Resources
 import android.graphics.BitmapFactory
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Looper
 import androidx.core.app.NotificationCompat
@@ -142,6 +145,8 @@ internal object NotificationRenderer {
 
     private fun tapIntent(context: Context, payload: PushPayload): PendingIntent {
         val intent = Intent(context, ApptorTapActivity::class.java)
+            // Its own data, so deliveries whose ids share a hash (the request code) never share one PendingIntent.
+            .setData(Uri.fromParts("apptor", payload.deliveryId, null))
             .putExtra(ApptorTapActivity.EXTRA_DELIVERY_ID, payload.deliveryId)
             .putExtra(ApptorTapActivity.EXTRA_LINK, payload.link)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
@@ -159,10 +164,30 @@ internal object NotificationRenderer {
         null
     }
 
-    private fun smallIcon(context: Context): Int {
+    /**
+     * The meta-data icon, else the app icon, else the platform default, each
+     * only when [isValidIcon]: on API 26 an adaptive small icon makes the
+     * system throw "Bad notification posted" on the app's main thread, later
+     * and uncatchably (FCM's own builder guards against it the same way).
+     */
+    fun smallIcon(context: Context): Int {
         val configured = metaData(context)?.getInt(ICON_META_DATA, 0) ?: 0
-        if (configured != 0 && resourceExists(context, configured)) return configured
-        return context.applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.sym_def_app_icon
+        if (isValidIcon(context, configured)) return configured
+        val appIcon = context.applicationInfo.icon
+        if (isValidIcon(context, appIcon)) return appIcon
+        return android.R.drawable.sym_def_app_icon
+    }
+
+    private fun isValidIcon(context: Context, id: Int): Boolean {
+        if (id == 0 || !resourceExists(context, id)) return false
+        if (Build.VERSION.SDK_INT != 26) return true
+        return try {
+            context.resources.getDrawable(id, null) !is AdaptiveIconDrawable
+        } catch (e: Resources.NotFoundException) {
+            false
+        } catch (e: RuntimeException) {
+            false
+        }
     }
 
     private fun color(context: Context): Int? {

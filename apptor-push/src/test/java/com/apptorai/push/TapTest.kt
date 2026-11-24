@@ -55,7 +55,7 @@ class TapTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         manager = context.getSystemService(NotificationManager::class.java)
-        listOf(Installation.FILE_NAME, RequestQueue.FILE_NAME, EngineStore.FILE_NAME, ReceiveConfig.FILE_NAME, RecentDeliveries.FILE_NAME)
+        listOf(Installation.FILE_NAME, RequestQueue.FILE_NAME, EngineStore.FILE_NAME, ReceiveConfig.FILE_NAME, RecentDeliveries.FILE_NAME, com.apptorai.push.internal.TapTokens.FILE_NAME)
             .forEach { File(context.noBackupFilesDir, it).delete() }
         Apptor.resetForTesting()
         WorkManagerTestInitHelper.initializeTestWorkManager(context)
@@ -218,11 +218,65 @@ class TapTest {
     }
 
     @Test
-    fun theRecentDeliveriesAreBoundedTo100() {
-        repeat(150) { RecentDeliveries.markIfNew(context, "received:$it") }
-        assertFalse(RecentDeliveries.markIfNew(context, "received:149"))
+    fun theRecentDeliveriesAreBounded() {
+        val max = RecentDeliveries.MAX
+        assertTrue(max >= 300) // drawn, received and opened for each of the last 100 deliveries
+        repeat(max + 50) { RecentDeliveries.markIfNew(context, "received:$it") }
+        assertFalse(RecentDeliveries.markIfNew(context, "received:${max + 49}"))
         assertTrue(RecentDeliveries.markIfNew(context, "received:0")) // forgotten
-        assertEquals(100, RecentDeliveries.size(context))
+        assertEquals(max, RecentDeliveries.size(context))
+    }
+
+    @Test
+    fun aRedeliveryAfterTheNotificationWasDismissedIsNotDrawnAgain() {
+        init()
+        Apptor.handleMessage(context, message(mapOf("apptor" to payload())))
+        idle()
+        manager.cancelAll()
+        assertTrue(Apptor.handleMessage(context, message(mapOf("apptor" to payload()))))
+        idle()
+        assertTrue(posted().isEmpty())
+        assertEquals(listOf("received:$did"), events())
+    }
+
+    @Test
+    fun aRedeliveryOfANonUuidDeliveryIsNotDrawnAgain() {
+        init()
+        Apptor.handleMessage(context, message(mapOf("apptor" to payload(deliveryId = "d-1"))))
+        manager.cancelAll()
+        Apptor.handleMessage(context, message(mapOf("apptor" to payload(deliveryId = "d-1"))))
+        idle()
+        assertTrue(posted().isEmpty())
+    }
+
+    @Test
+    fun aFailingReceiptNeverEscapesHandleMessageAndTheNotificationIsStillDrawn() {
+        init()
+        PushEvents.recordHook = { throw IllegalStateException("WorkManager is not initialized") }
+        try {
+            assertTrue(Apptor.handleMessage(context, message(mapOf("apptor" to payload()))))
+            // Off the main thread too (the synchronous path).
+            var handled = false
+            val thread = Thread { handled = Apptor.handleMessage(context, message(mapOf("apptor" to payload(deliveryId = otherDid)))) }
+            thread.start()
+            thread.join(20_000)
+            assertTrue(handled)
+            idle()
+            assertEquals(2, posted().size)
+        } finally {
+            PushEvents.recordHook = null
+        }
+    }
+
+    @Test
+    fun aFetchedImageIsDrawnAsABigPicture() {
+        init()
+        NotificationRenderer.imageFetcher = com.apptorai.push.internal.ImageFetcher { android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888) }
+        val thread = Thread { Apptor.handleMessage(context, message(mapOf("apptor" to payload(image = "https://cdn.example.com/a.png")))) }
+        thread.start()
+        thread.join(20_000)
+        idle()
+        assertTrue(posted().single().extras.get("android.picture") is android.graphics.Bitmap)
     }
 
     @Test
@@ -339,6 +393,26 @@ class TapTest {
         idle()
         val launch = shadowOf(tap()).nextStartedActivity
         assertTrue(Apptor.handleNotificationIntent(launch))
+        assertFalse(Apptor.handleNotificationIntent(launch)) // its one-time token is spent
+        idle()
+        assertEquals(listOf("received:$did", "opened:$did"), events())
+    }
+
+    @Test
+    fun aForgedLaunchIntentIsNotAnApptorTap() {
+        init()
+        Apptor.handleMessage(context, message(mapOf("apptor" to payload(link = "myapp://offer/1"))))
+        idle()
+        val forged = listOf(
+            Intent().putExtra(ApptorTapActivity.EXTRA_DELIVERY_ID, did).setData(Uri.parse("myapp://evil")),
+            Intent().putExtra(ApptorTapActivity.EXTRA_DELIVERY_ID, did).putExtra(ApptorTapActivity.EXTRA_TAP_TOKEN, "guess"),
+        )
+        forged.forEach { assertFalse(Apptor.handleNotificationIntent(it)) }
+        // A real tap's token does not validate a forged intent for another delivery.
+        val launch = shadowOf(tap()).nextStartedActivity
+        val stolen = Intent().putExtra(ApptorTapActivity.EXTRA_DELIVERY_ID, otherDid)
+            .putExtra(ApptorTapActivity.EXTRA_TAP_TOKEN, launch.getStringExtra(ApptorTapActivity.EXTRA_TAP_TOKEN))
+        assertFalse(Apptor.handleNotificationIntent(stolen))
         idle()
         assertEquals(listOf("received:$did", "opened:$did"), events())
     }
