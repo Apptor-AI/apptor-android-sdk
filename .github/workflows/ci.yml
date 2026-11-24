@@ -5,9 +5,17 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -19,3 +27,12 @@ jobs:
       # The sample builds without sample/google-services.json (it is git-ignored).
       - name: Lint, test, build the sample
         run: ./gradlew lint :apptor-push:testDebugUnitTest :sample:assembleDebug
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports
+          path: |
+            */build/reports/lint-results-debug.html
+            apptor-push/build/reports/tests/
+            apptor-push/build/test-results/
+          if-no-files-found: ignore

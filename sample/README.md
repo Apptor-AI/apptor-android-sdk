@@ -7,12 +7,12 @@ Apptor never declares a `FirebaseMessagingService`, never asks Firebase for a to
 ## 1. Install
 
 ```kotlin
-// settings.gradle.kts / build.gradle.kts of your app
-implementation("com.apptorai:apptor-push:0.1.0")   // coordinates are provisional until the first release
+// the app module's build.gradle.kts
+implementation("com.apptor-ai:apptor-push:0.1.0")   // not published yet
 implementation("com.google.firebase:firebase-messaging:<your version>")
 ```
 
-The library compiles against `firebase-messaging` but does not bring it: your app owns the Firebase dependency and its `google-services.json`. Note that `firebase-messaging` 26.x itself needs minSdk 24; use 25.x if your app supports API 23.
+The library compiles against `firebase-messaging` but does not bring it: your app owns the Firebase dependency and its `google-services.json`. The library is built and tested against `firebase-messaging` 25.0.1, which keeps the minSdk 23 floor; 26.x itself needs minSdk 24, so an app on 26.x needs minSdk 24.
 
 Until the library is published, depend on the module: `implementation(project(":apptor-push"))`.
 
@@ -21,6 +21,10 @@ Until the library is published, depend on the module: `implementation(project(":
 Once, from `Application.onCreate`, so a process started by a notification tap is ready before any activity:
 
 ```kotlin
+import android.app.Application
+import com.apptorai.push.Apptor
+import com.apptorai.push.ApptorOptions
+
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -48,6 +52,10 @@ and in your service's `onNewToken` (below). `TokenType.FID` exists for when you 
 Declare your own service (the SDK has none) and let Apptor see each message first:
 
 ```kotlin
+import com.apptorai.push.Apptor
+import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
+
 class AppMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         Apptor.setPushToken(token)
@@ -72,6 +80,8 @@ class AppMessagingService : FirebaseMessagingService() {
 `handleMessage` returns false, doing nothing, for any message that is not Apptor's. For an Apptor message it draws the notification (once per delivery) and reports its receipt. It may block up to about 10 seconds while the image downloads, so call it from the service thread FCM gives you, not the main thread.
 
 ### Two providers: what the sample verifies and what it does not
+
+**Deliberate deviation:** the sample does not forward non-Apptor messages to OneSignal, although the plan's routing was "Apptor first, then OneSignal". OneSignal 5 offers no public call to receive a forwarded `RemoteMessage` or token (it registers its own broadcast receiver instead), so there is nothing correct to forward to.
 
 OneSignal 5 declares no `FirebaseMessagingService`. The sample's merged manifest shows what it declares instead: a `com.onesignal.notifications.receivers.FCMBroadcastReceiver` registered at priority 999 on `com.google.android.c2dm.intent.RECEIVE`, next to Firebase's own `FirebaseInstanceIdReceiver`, which dispatches to your `FirebaseMessagingService`. OneSignal's receiver can abort the (ordered) broadcast; the class does call `abortBroadcast`. OneSignal also obtains and refreshes its own FCM registration and has no public call to hand it a token or a `RemoteMessage`. So:
 
@@ -120,6 +130,11 @@ Without it the SDK falls back to the app icon, which many devices render as a gr
 Tapping an Apptor notification opens a hidden SDK activity that reports the tap, offers the link to `ApptorOptions.urlHandler` and otherwise starts your launcher activity with the link as `intent.data`. Recognise it in that activity:
 
 ```kotlin
+import android.content.Intent
+import android.os.Bundle
+import com.apptorai.push.Apptor
+
+// in your launcher activity:
 override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     if (savedInstanceState == null) route(intent)      // fresh launch only
@@ -134,7 +149,7 @@ override fun onNewIntent(intent: Intent) {
 private fun route(intent: Intent) {
     if (!Apptor.handleNotificationIntent(intent)) return
     val link = intent.data ?: return
-    if (isOneOfMyLinks(link)) open(link)               // you validate; see below
+    if (isOneOfMyLinks(link)) open(link)               // isOneOfMyLinks and open are YOUR code: validate, then navigate
 }
 ```
 

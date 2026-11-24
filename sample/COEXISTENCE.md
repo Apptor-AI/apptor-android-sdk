@@ -23,6 +23,8 @@ For each cell record: **shown** (notification appeared), and for Apptor pushes a
 | Swiped away | Apptor | | | | |
 | Swiped away | OneSignal | | n/a | n/a | |
 
+Extra check, tap without a link: send an Apptor push with no link and tap it while the app is already running (foreground and background). Does the launcher activity get `onNewIntent`, and does the sample show "Opened from an Apptor notification (no link)"? Result: _
+
 Also record: with the OneSignal push, did Apptor queue anything (it must not)?
 
 ## Pass gate
