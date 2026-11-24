@@ -47,10 +47,11 @@ internal class EngineStore(context: Context) {
                 logoutInFlight = if (json.has("logoutInFlight")) json.getLong("logoutInFlight") else null,
             )
         } catch (e: JSONException) {
-            ApptorLog.error("push state file corrupt, starting empty", e)
+            // Not the exception: org.json puts the input text, push token included, in its message.
+            ApptorLog.error("push state file corrupt, starting empty")
             StoredInputs()
         } catch (e: IllegalArgumentException) {
-            ApptorLog.error("push state file corrupt, starting empty", e)
+            ApptorLog.error("push state file corrupt, starting empty")
             StoredInputs()
         }
     }

@@ -23,6 +23,8 @@ import java.util.concurrent.TimeoutException
  * - Every change of the registration state queues a register with the next
  *   `seq`, but only when it differs from what was last queued. On initialize
  *   and on foreground an unchanged state is re-sent at most once per 24 h.
+ *   On every activity resume (and `Apptor.refreshPermission`) only a change
+ *   of `osPushAllowed` queues one.
  * - Push consent is off until the app turns it on.
  * - The identity token is asked for when a register is sent, not when it is
  *   queued, and only when a customer is set. It is never logged.
@@ -67,7 +69,10 @@ internal class ApptorEngine(
 
     fun start() = executor.execute {
         // For a push FCM delivers to a process where initialize has not run (yet).
-        ReceiveConfig.save(context, ReceiveConfig(baseUrl, appKey, options.notificationChannelId, options.notificationChannelName))
+        ReceiveConfig.save(
+            context,
+            ReceiveConfig(baseUrl, appKey, options.notificationChannelId, options.notificationChannelName, options.logLevel),
+        )
         if (loadInputs()) recoverLostLogoutAnswer()
         scheduleFlushIfQueued() // whatever a cold worker held back, or a previous launch left
         registerIfNeeded(periodic = true)
@@ -76,6 +81,21 @@ internal class ApptorEngine(
     fun onForeground() = executor.execute {
         registerIfNeeded(periodic = true)
         scheduleFlushIfQueued()
+    }
+
+    /**
+     * An activity resumed, or the app called `Apptor.refreshPermission`: the
+     * user may have just answered the notification-permission dialog (which
+     * only pauses the activity) or changed the setting and come back. Queues
+     * a register only when whether the OS lets the app show Apptor
+     * notifications differs from what was last sent; otherwise nothing is
+     * done, and the 24 h re-send is never triggered from here.
+     */
+    fun onPermissionMaybeChanged() = executor.execute {
+        if (!loadInputs()) return@execute
+        val last = inputs.lastSent ?: return@execute // nothing registered yet: the first register reads it anyway
+        if (osPushAllowed() == last.osPushAllowed) return@execute
+        registerIfNeeded(periodic = false)
     }
 
     fun setCustomer(customerId: String) = executor.execute {
@@ -117,6 +137,14 @@ internal class ApptorEngine(
      * registered again.
      */
     fun logout() = executor.execute {
+        if (!loadInputs()) {
+            ApptorLog.warn("Apptor.logout: the saved push state cannot be read; ignored")
+            return@execute
+        }
+        if (inputs.customerId == null && !inputs.pendingLogout && inputs.logoutInFlight == null) {
+            ApptorLog.info("Apptor.logout: no customer is set; nothing to do")
+            return@execute
+        }
         if (!update("logout") { it.copy(customerId = null, pendingLogout = true) }) return@execute
         registerIfNeeded(periodic = false) // queues the owed logout first
     }
@@ -160,13 +188,20 @@ internal class ApptorEngine(
         tokenType = inputs.tokenType,
         customerId = inputs.customerId,
         pushConsent = inputs.pushConsent,
-        osPushAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled(),
+        osPushAllowed = osPushAllowed(),
         appVersion = appVersion(),
         sdkVersion = SDK_VERSION,
         osVersion = Build.VERSION.RELEASE ?: "unknown",
         locale = Locale.getDefault().toLanguageTag(),
         timezone = TimeZone.getDefault().id,
     )
+
+    /** The same rule as drawing: app notifications on, POST_NOTIFICATIONS (33+), the Apptor channel not blocked. */
+    private fun osPushAllowed(): Boolean = try {
+        NotificationRenderer.osPushAllowed(context, options.notificationChannelId)
+    } catch (e: Exception) {
+        NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
 
     /**
      * Queues the owed logout with the next seq. The flag is cleared only once

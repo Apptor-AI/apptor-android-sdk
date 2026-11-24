@@ -2,6 +2,7 @@ package com.apptorai.push.internal
 
 import android.content.Context
 import com.apptorai.push.Apptor
+import com.apptorai.push.LogLevel
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -19,6 +20,8 @@ internal data class ReceiveConfig(
     val appKey: String? = null,
     val channelId: String = DEFAULT_CHANNEL_ID,
     val channelName: String = DEFAULT_CHANNEL_NAME,
+    /** The last `initialize`'s log level, for a process where it has not run. */
+    val logLevel: LogLevel? = null,
 ) {
     companion object {
         const val FILE_NAME = "apptor-receive-config.json"
@@ -41,6 +44,7 @@ internal data class ReceiveConfig(
                     appKey = json.optStringOrNull("appKey"),
                     channelId = json.optStringOrNull("channelId")?.takeIf { it.isNotBlank() } ?: DEFAULT_CHANNEL_ID,
                     channelName = json.optStringOrNull("channelName")?.takeIf { it.isNotBlank() } ?: DEFAULT_CHANNEL_NAME,
+                    logLevel = json.optStringOrNull("logLevel")?.let { name -> LogLevel.values().firstOrNull { it.name == name } },
                 )
             } catch (e: JSONException) {
                 ReceiveConfig()
@@ -54,6 +58,7 @@ internal data class ReceiveConfig(
                 .putOpt("appKey", config.appKey)
                 .put("channelId", config.channelId)
                 .put("channelName", config.channelName)
+                .putOpt("logLevel", config.logLevel?.name)
             try {
                 AtomicJsonFile.write(file(context), json.toString())
             } catch (e: IOException) {

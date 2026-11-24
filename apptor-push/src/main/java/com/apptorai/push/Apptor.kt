@@ -57,6 +57,8 @@ object Apptor {
      * call counts. Needs [ApptorOptions.baseUrl] until the environment
      * addresses are published.
      */
+    @JvmStatic
+    @JvmOverloads
     fun initialize(context: Context, appKey: String, options: ApptorOptions = ApptorOptions()) {
         synchronized(lock) {
             if (engine != null || disabled) {
@@ -84,7 +86,10 @@ object Apptor {
             engine = started
             QueueFlushWorker.hooks = started.hooks
             (app as? Application)?.let { application ->
-                val foreground = ForegroundTracker { started.onForeground() }
+                val foreground = ForegroundTracker(
+                    onForeground = { started.onForeground() },
+                    onResumed = { started.onPermissionMaybeChanged() },
+                )
                 application.registerActivityLifecycleCallbacks(foreground)
                 tracker = application to foreground
             }
@@ -93,21 +98,26 @@ object Apptor {
     }
 
     /** The tenant's own customer id for the signed-in user (at most 255 characters). */
+    @JvmStatic
     fun setCustomer(customerId: String) {
         running("setCustomer")?.setCustomer(customerId)
     }
 
     /** Unlinks the customer from this device. The device stays registered, keeping its push consent. */
+    @JvmStatic
     fun logout() {
         running("logout")?.logout()
     }
 
     /** The user's marketing-push consent. Off until this is called with true. */
+    @JvmStatic
     fun setPushConsent(enabled: Boolean) {
         running("setPushConsent")?.setPushConsent(enabled)
     }
 
     /** The push token, from `FirebaseMessaging.getToken()` or `onNewToken`. */
+    @JvmStatic
+    @JvmOverloads
     fun setPushToken(token: String, type: TokenType = TokenType.FCM_TOKEN) {
         val wire = when (type) {
             TokenType.FCM_TOKEN -> "fcm_token"
@@ -117,9 +127,23 @@ object Apptor {
     }
 
     /**
+     * Re-reads whether the OS lets the app show Apptor notifications and, only
+     * if that changed since the last register, registers again (the backend
+     * sends only to devices that allow them). Call it from
+     * `onRequestPermissionsResult` (or your `ActivityResultCallback`) after
+     * asking for `POST_NOTIFICATIONS`. The SDK also re-checks on every
+     * activity resume, so this only makes the update immediate.
+     */
+    @JvmStatic
+    fun refreshPermission() {
+        running("refreshPermission")?.onPermissionMaybeChanged()
+    }
+
+    /**
      * Whether [message] was sent by Apptor: its `apptor` data field is a
      * version-1 payload with a send id, delivery id, title and body.
      */
+    @JvmStatic
     fun isApptorMessage(message: RemoteMessage): Boolean = PushPayload.parse(message.data) != null
 
     /**
@@ -140,6 +164,7 @@ object Apptor {
      * saved, or the default one, and the receipt is queued and sent as soon
      * as it can be.
      */
+    @JvmStatic
     fun handleMessage(context: Context, message: RemoteMessage): Boolean {
         val payload = PushPayload.parse(message.data) ?: return false
         try {
@@ -151,6 +176,7 @@ object Apptor {
     }
 
     private fun receive(app: Context, payload: PushPayload) {
+        if (engine == null) ApptorLog.adoptSavedLevel(app) // FCM may have started the process just for this push
         // Once per delivery: a redelivery (FCM may) after the notification was dismissed or tapped is not drawn again.
         val firstTime = try {
             RecentDeliveries.markIfNew(app, "${PushEvents.DRAWN}:${payload.deliveryId}")
@@ -204,7 +230,14 @@ object Apptor {
      * A true result does not make `intent.data` trusted: your launcher
      * activity is exported, so validate the URL (scheme, host, path) before
      * acting on it, exactly as you would for any deep link.
+     *
+     * For an Apptor tap it reads and rewrites a small file (the one-time tap
+     * tokens) on the calling thread, normally the main thread; under
+     * StrictMode that shows as a disk read/write violation. The SDK's own tap
+     * activity does the same when it issues the token. Any other intent
+     * touches no file.
      */
+    @JvmStatic
     fun handleNotificationIntent(intent: Intent?): Boolean {
         if (intent == null) return false
         return try {
@@ -265,7 +298,7 @@ object Apptor {
             disabled = false
             QueueFlushWorker.hooks = null
             testDependencies = null
-            ApptorLog.level = LogLevel.WARN
+            ApptorLog.resetForTesting()
         }
     }
 }

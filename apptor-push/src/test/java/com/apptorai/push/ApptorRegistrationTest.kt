@@ -1,6 +1,9 @@
 package com.apptorai.push
 
+import android.Manifest
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.util.Log
@@ -26,6 +29,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowLog
 import java.io.File
 
@@ -303,6 +307,7 @@ class ApptorRegistrationTest {
     fun aMismatchedLogoutAnswerResendsTheLogoutOnce() {
         answer = { ok(40, "anonymous") }
         init()
+        Apptor.setCustomer("C1") // no token yet: nothing is registered
         Apptor.logout() // no token yet, so no register follows it
         idle()
         val logouts = synchronized(sent) { sent.filter { it.path.endsWith("/logout") }.map { it.body.getLong("seq") } }
@@ -426,17 +431,23 @@ class ApptorRegistrationTest {
     }
 
     @Test
-    fun aLogoutWithNoCustomerIsStillFollowedByARegister() {
+    fun aLogoutWithNoCustomerSetIsANoOp() {
         init()
         Apptor.setPushToken("tok")
         idle()
         Apptor.logout()
         idle()
+        assertEquals(listOf("register"), paths())
+
+        Apptor.setCustomer("C1")
+        idle()
         Apptor.logout()
         idle()
-        assertEquals(listOf("register", "logout", "register", "logout", "register"), paths())
+        Apptor.logout() // the customer is already cleared and the logout confirmed
+        idle()
+        assertEquals(listOf("register", "register", "logout", "register"), paths())
         val seqs = synchronized(sent) { sent.map { it.body.getLong("seq") } }
-        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), seqs)
+        assertEquals(listOf(1L, 2L, 3L, 4L), seqs)
     }
 
     @Test
@@ -444,10 +455,11 @@ class ApptorRegistrationTest {
         answer = { s -> if (s.path.endsWith("/logout")) MockResponse().setResponseCode(400) else ok(s.body.getLong("seq"), "verified") }
         init()
         Apptor.setPushToken("tok")
+        Apptor.setCustomer("C1")
         idle()
         Apptor.logout()
         idle()
-        assertEquals(listOf("register", "logout", "register"), paths())
+        assertEquals(listOf("register", "register", "logout", "register"), paths())
     }
 
     @Test
@@ -498,5 +510,80 @@ class ApptorRegistrationTest {
         activity.recreate()
         idle()
         assertEquals(1, registers().size)
+    }
+
+    // ---- Notification permission ----
+
+    private fun app() = context as android.app.Application
+
+    private fun osAllowed() = registers().map { it.body.getBoolean("osPushAllowed") }
+
+    @Test
+    fun grantingThePermissionAndResumingRegistersAgainWithOsPushAllowedTrue() {
+        shadowOf(app()).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        init()
+        Apptor.setPushToken("tok")
+        idle()
+        val activity = Robolectric.buildActivity(Activity::class.java).setup()
+        idle()
+        assertEquals(listOf(false), osAllowed())
+
+        shadowOf(app()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        activity.pause().resume() // the permission dialog only pauses the activity
+        idle()
+        assertEquals(listOf(false, true), osAllowed())
+
+        activity.pause().resume() // nothing changed: no request
+        idle()
+        assertEquals(2, registers().size)
+    }
+
+    @Test
+    fun aResumeNeverTriggersThe24HourReSend() {
+        shadowOf(app()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        init()
+        Apptor.setPushToken("tok")
+        idle()
+        val activity = Robolectric.buildActivity(Activity::class.java).setup()
+        idle()
+        now += 25 * 60 * 60 * 1000L
+        activity.pause().resume()
+        idle()
+        assertEquals(1, registers().size)
+    }
+
+    @Test
+    fun refreshPermissionRegistersOnlyWhenThePermissionChanged() {
+        shadowOf(app()).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        init()
+        Apptor.setPushToken("tok")
+        idle()
+        Apptor.refreshPermission() // unchanged
+        idle()
+        assertEquals(listOf(false), osAllowed())
+
+        shadowOf(app()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        Apptor.refreshPermission()
+        idle()
+        Apptor.refreshPermission()
+        idle()
+        assertEquals(listOf(false, true), osAllowed())
+    }
+
+    @Test
+    fun blockingTheApptorChannelRegistersOsPushAllowedFalse() {
+        shadowOf(app()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("promotions", "Promotions", NotificationManager.IMPORTANCE_DEFAULT))
+        init()
+        Apptor.setPushToken("tok")
+        idle()
+        assertEquals(listOf(true), osAllowed())
+
+        // The user blocks only the Promotions channel; the app's notifications stay on.
+        manager.createNotificationChannel(NotificationChannel("promotions", "Promotions", NotificationManager.IMPORTANCE_NONE))
+        Apptor.refreshPermission()
+        idle()
+        assertEquals(listOf(true, false), osAllowed())
     }
 }

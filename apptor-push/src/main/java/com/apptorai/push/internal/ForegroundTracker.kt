@@ -5,12 +5,17 @@ import android.app.Application
 import android.os.Bundle
 
 /**
- * Calls [onForeground] each time the started-activity count goes from 0 to 1.
+ * Calls [onForeground] each time the started-activity count goes from 0 to 1,
+ * and [onResumed] on every activity resume (the notification-permission
+ * dialog only pauses the activity, so a resume is where its answer shows).
  * An activity stopped for a configuration change (a rotation) keeps its
  * place in the count, and its recreated start is not counted again, so a
  * rotation is not a foreground. Main thread only.
  */
-internal class ForegroundTracker(private val onForeground: () -> Unit) : Application.ActivityLifecycleCallbacks {
+internal class ForegroundTracker(
+    private val onForeground: () -> Unit,
+    private val onResumed: () -> Unit = {},
+) : Application.ActivityLifecycleCallbacks {
     private var started = 0
     private var changingConfigurations = 0
 
@@ -32,7 +37,7 @@ internal class ForegroundTracker(private val onForeground: () -> Unit) : Applica
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
-    override fun onActivityResumed(activity: Activity) = Unit
+    override fun onActivityResumed(activity: Activity) = onResumed()
     override fun onActivityPaused(activity: Activity) = Unit
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
     override fun onActivityDestroyed(activity: Activity) = Unit

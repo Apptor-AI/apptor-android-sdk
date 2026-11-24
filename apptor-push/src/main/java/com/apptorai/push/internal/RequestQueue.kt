@@ -1,7 +1,6 @@
 package com.apptorai.push.internal
 
 import android.content.Context
-import android.util.Log
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -87,7 +86,7 @@ internal class RequestQueue(context: Context) {
      */
     fun enqueue(request: QueuedRequest): Boolean = synchronized(fileLock) {
         if (request is QueuedRequest.Register && registerBody(request) == null) {
-            Log.e(TAG, "push register not queued: it needs a token (at most 4096), tokenType fcm_token|fid, and a customerId of at most 255")
+            ApptorLog.error("push register not queued: it needs a token (at most 4096), tokenType fcm_token|fid, and a customerId of at most 255")
             return false
         }
         val entries = try {
@@ -124,7 +123,7 @@ internal class RequestQueue(context: Context) {
         try {
             flushLocked(api, identity, onAnswer, onDropped, isStopped, holdDeviceWrites)
         } catch (e: IOException) {
-            Log.e(TAG, "push queue file unreadable, flushing later", e)
+            ApptorLog.error("push queue file unreadable, flushing later", e)
             FlushResult(retryLater = true)
         }
     }
@@ -173,7 +172,7 @@ internal class RequestQueue(context: Context) {
                 }
                 ApiResult.Drop -> {
                     dropped++
-                    Log.e(TAG, "push device write dropped by the server")
+                    ApptorLog.error("push device write dropped by the server")
                 }
                 ApiResult.Retry -> return result(retryLater = true)
             }
@@ -195,7 +194,7 @@ internal class RequestQueue(context: Context) {
                 is ApiResult.Ok -> sent += batch.size
                 ApiResult.Drop -> {
                     dropped += batch.size
-                    Log.e(TAG, "push events dropped by the server")
+                    ApptorLog.error("push events dropped by the server")
                 }
                 ApiResult.Retry -> return result(retryLater = true)
             }
@@ -278,7 +277,8 @@ internal class RequestQueue(context: Context) {
             // Entries this build cannot decode are skipped, so the next save drops them.
             (0 until array.length()).mapNotNull { decode(array.getJSONObject(it)) }
         } catch (e: JSONException) {
-            Log.e(TAG, "push queue file corrupt, starting empty", e)
+            // Not the exception: org.json puts the input text, push token included, in its message.
+            ApptorLog.error("push queue file corrupt, starting empty")
             emptyList()
         }
     }
@@ -290,7 +290,7 @@ internal class RequestQueue(context: Context) {
             AtomicJsonFile.write(file, array.toString())
             true
         } catch (e: IOException) {
-            Log.e(TAG, "push queue not saved", e)
+            ApptorLog.error("push queue not saved", e)
             false
         }
     }
@@ -337,8 +337,6 @@ internal class RequestQueue(context: Context) {
 
         /** Backend `PUSH_SDK_MAX_EVENTS`. */
         const val EVENTS_PER_REQUEST = 50
-
-        private const val TAG = "ApptorPush"
         private val fileLock = Any()
         private val flushLock = Any()
 

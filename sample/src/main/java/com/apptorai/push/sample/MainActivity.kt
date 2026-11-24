@@ -68,6 +68,11 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        Apptor.refreshPermission() // registers the new answer now, not on the next resume
+    }
+
     private fun initialize() {
         prefs.appKey = appKey.text.toString().trim()
         prefs.baseUrl = baseUrl.text.toString().trim()

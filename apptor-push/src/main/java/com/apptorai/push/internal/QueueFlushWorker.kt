@@ -1,7 +1,6 @@
 package com.apptorai.push.internal
 
 import android.content.Context
-import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.Data
@@ -34,6 +33,7 @@ internal class QueueFlushWorker(context: Context, params: WorkerParameters) : Wo
     override fun doWork(): Result {
         val baseUrl = inputData.getString(KEY_BASE_URL) ?: return Result.failure()
         val appKey = inputData.getString(KEY_APP_KEY) ?: return Result.failure()
+        if (hooks == null) ApptorLog.adoptSavedLevel(applicationContext) // a cold process: the app's last log level
         val result = flush(applicationContext, baseUrl, appKey) { isStopped }
         return if (result.retryLater) Result.retry() else Result.success()
     }
@@ -71,7 +71,7 @@ internal class QueueFlushWorker(context: Context, params: WorkerParameters) : Wo
                 onDropped = current?.onDropped,
             )
             if (result.heldDeviceWrites) {
-                Log.i(TAG, "push device writes kept queued until Apptor.initialize runs in this process")
+                ApptorLog.info("push device writes kept queued until Apptor.initialize runs in this process")
             }
             return result
         }
@@ -108,7 +108,7 @@ internal class QueueFlushWorker(context: Context, params: WorkerParameters) : Wo
             val pending = try {
                 workManager.getWorkInfosForUniqueWork(UNIQUE_NAME).get()
             } catch (e: Exception) {
-                Log.w(TAG, "push flush chain unreadable, scheduling anyway", e)
+                ApptorLog.warn("push flush chain unreadable, scheduling anyway", e)
                 emptyList()
             }
             if (pending.any { it.notStarted() }) return
@@ -117,7 +117,5 @@ internal class QueueFlushWorker(context: Context, params: WorkerParameters) : Wo
 
         private fun WorkInfo.notStarted() =
             state == WorkInfo.State.BLOCKED || (state == WorkInfo.State.ENQUEUED && runAttemptCount == 0)
-
-        private const val TAG = "ApptorPush"
     }
 }

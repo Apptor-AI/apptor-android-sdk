@@ -1,7 +1,6 @@
 package com.apptorai.push.internal
 
 import android.content.Context
-import android.util.Log
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
@@ -24,7 +23,6 @@ import java.util.UUID
  */
 internal object Installation {
     const val FILE_NAME = "apptor-installation.json"
-    private const val TAG = "ApptorPush"
 
     private data class Stored(val id: UUID, val seq: Long)
 
@@ -85,7 +83,7 @@ internal object Installation {
         val text = AtomicJsonFile.read(file(context)) // throws only if unreadable
         if (text != null) {
             parse(text)?.let { return it }
-            Log.e(TAG, "installation file is corrupt, starting a new installation")
+            ApptorLog.error("installation file is corrupt, starting a new installation")
         }
         val fresh = Stored(UUID.randomUUID(), 0)
         save(context, fresh)

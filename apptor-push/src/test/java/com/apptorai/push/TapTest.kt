@@ -181,8 +181,15 @@ class TapTest {
         val started = shadowOf(activity).nextStartedActivity
         assertEquals("com.example.MainActivity", started.component!!.className)
         assertEquals(Uri.parse("myapp://offer/1"), started.data)
-        assertTrue(started.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+        assertLaunchFlags(started)
         assertNull(shadowOf(activity).nextStartedActivity) // never an ACTION_VIEW of its own
+    }
+
+    /** NEW_TASK, and CLEAR_TOP + SINGLE_TOP so a live task's launcher activity gets onNewIntent. */
+    private fun assertLaunchFlags(started: Intent) {
+        assertTrue(started.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+        assertTrue(started.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP != 0)
+        assertTrue(started.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP != 0)
     }
 
     @Test
@@ -352,6 +359,28 @@ class TapTest {
         val started = shadowOf(activity).nextStartedActivity
         assertEquals("com.example.MainActivity", started.component!!.className)
         assertNull(started.data)
+        assertLaunchFlags(started)
+    }
+
+    @Test
+    fun theUrlHandlerGetsAnApplicationContextThatStartsActivitiesInANewTask() {
+        var given: Context? = null
+        init(urlHandler = { handlerContext, url ->
+            given = handlerContext
+            handlerContext.startActivity(Intent(Intent.ACTION_VIEW, url))
+            true
+        })
+        Apptor.handleMessage(context, message(mapOf("apptor" to payload(link = "myapp://offer/1"))))
+        idle()
+        val activity = tap()
+
+        assertFalse(given is android.app.Activity)
+        assertEquals(context, given!!.applicationContext)
+        assertTrue(activity.isFinishing)
+        val started = shadowOf(context as Application).nextStartedActivity
+        assertEquals(Intent.ACTION_VIEW, started.action)
+        assertEquals(Uri.parse("myapp://offer/1"), started.data)
+        assertTrue(started.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
     }
 
     @Test
