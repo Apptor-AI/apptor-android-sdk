@@ -9,6 +9,7 @@ import com.apptorai.push.internal.ApptorLog
 import com.apptorai.push.internal.EngineDependencies
 import com.apptorai.push.internal.Endpoints
 import com.apptorai.push.internal.ForegroundTracker
+import com.apptorai.push.internal.Installation
 import com.apptorai.push.internal.NotificationRenderer
 import com.apptorai.push.internal.PushEvents
 import com.apptorai.push.internal.PushPayload
@@ -17,6 +18,8 @@ import com.apptorai.push.internal.ReceiveConfig
 import com.apptorai.push.internal.RecentDeliveries
 import com.apptorai.push.internal.TapTokens
 import com.google.firebase.messaging.RemoteMessage
+import java.io.IOException
+import java.util.Locale
 
 /** What kind of push token [Apptor.setPushToken] is given. */
 enum class TokenType {
@@ -129,6 +132,30 @@ object Apptor {
     @JvmStatic
     fun refreshPermission() {
         running("refreshPermission")?.onPermissionMaybeChanged()
+    }
+
+    /**
+     * This install's installation id: the lower-case UUID the SDK sends as
+     * `installationId` on every register, and the id a test push is sent to.
+     * It stays the same for the life of the install (it lives in
+     * `noBackupFilesDir`, so a backup restored on a new phone does not copy it).
+     *
+     * Null before [initialize] (or after one that failed), and when the id
+     * cannot be read from storage. Before [initialize] it touches no file.
+     * After it, the first call may create the id the SDK's first register
+     * would create anyway; the register then sends that same id.
+     *
+     * Reads a small file on the calling thread (StrictMode shows a disk read).
+     */
+    @JvmStatic
+    fun installationId(): String? {
+        val running = engine ?: return null
+        return try {
+            Installation.id(running.context).toString().lowercase(Locale.ROOT)
+        } catch (e: IOException) {
+            ApptorLog.error("the installation id is unavailable", e)
+            null
+        }
     }
 
     /**

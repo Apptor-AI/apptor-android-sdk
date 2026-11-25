@@ -2,6 +2,8 @@ package com.apptorai.push.sample
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -24,6 +26,7 @@ class MainActivity : Activity() {
     private lateinit var baseUrl: EditText
     private lateinit var customer: EditText
     private lateinit var oneSignalId: EditText
+    private lateinit var installationId: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,6 +38,11 @@ class MainActivity : Activity() {
         }
         // Only on a fresh launch: a recreate (rotation) re-delivers the same intent.
         if (savedInstanceState == null) routeTap(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        showInstallationId()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -81,6 +89,7 @@ class MainActivity : Activity() {
         if (prefs.appKey.isEmpty()) return say("Enter an app key first.")
         SampleApplication.startApptor(application, prefs)
         if (prefs.oneSignalAppId.isNotEmpty()) SampleApplication.startOneSignal(application, prefs.oneSignalAppId)
+        showInstallationId()
         say("Apptor initialized (only the first initialize per process counts; restart the app to change the key).")
     }
 
@@ -98,6 +107,17 @@ class MainActivity : Activity() {
         Apptor.logout()
         runCatching { OneSignal.logout() }
         say("Logged out. The device stays registered; its consent is kept.")
+    }
+
+    /** The id a test push is sent to (the same one the SDK registers with). */
+    private fun showInstallationId() {
+        installationId.text = "Installation id: ${Apptor.installationId() ?: "(not initialized)"}"
+    }
+
+    private fun copyInstallationId() {
+        val id = Apptor.installationId() ?: return say("Initialize first: there is no installation id yet.")
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Apptor installation id", id))
+        say("Installation id copied.")
     }
 
     private fun say(text: String) {
@@ -137,6 +157,12 @@ class MainActivity : Activity() {
             }
             column.addView(this, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
+        installationId = TextView(this).apply {
+            setTextIsSelectable(true)
+            setPadding(0, pad, 0, 0)
+            column.addView(this, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        button("Copy installation id") { copyInstallationId() }
         status = TextView(this).apply {
             setPadding(0, pad, 0, 0)
             column.addView(this, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)

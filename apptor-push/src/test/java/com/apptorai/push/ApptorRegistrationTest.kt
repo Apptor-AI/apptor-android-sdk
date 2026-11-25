@@ -577,4 +577,42 @@ class ApptorRegistrationTest {
         idle()
         assertEquals(listOf(true, false), osAllowed())
     }
+
+    // ---- installationId ----
+
+    @Test
+    fun installationIdIsNullBeforeInitializeAndCreatesNothing() {
+        assertNull(Apptor.installationId())
+        assertFalse(File(context.noBackupFilesDir, Installation.FILE_NAME).exists())
+    }
+
+    @Test
+    fun installationIdIsNullAfterAFailedInitialize() {
+        Apptor.initialize(context, "  ")
+        assertNull(Apptor.installationId())
+        assertFalse(File(context.noBackupFilesDir, Installation.FILE_NAME).exists())
+    }
+
+    @Test
+    fun installationIdIsTheLowerCaseIdTheRegisterSends() {
+        init()
+        Apptor.setPushToken("tok")
+        idle()
+
+        val id = Apptor.installationId()
+        assertEquals(Installation.id(context).toString().lowercase(), id)
+        assertEquals(id, id!!.lowercase())
+        assertEquals(id, registers().single().body.getString("installationId"))
+    }
+
+    @Test
+    fun installationIdIsStableAcrossCallsAndBeforeTheFirstRegister() {
+        init()
+        val beforeToken = Apptor.installationId()
+        Apptor.setPushToken("tok")
+        idle()
+
+        assertEquals(beforeToken, Apptor.installationId())
+        assertEquals(beforeToken, registers().single().body.getString("installationId"))
+    }
 }

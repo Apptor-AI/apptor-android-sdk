@@ -71,6 +71,14 @@ class AppMessagingService : FirebaseMessagingService() {
 
 Declare the service for `com.google.firebase.MESSAGING_EVENT`, and call `Apptor.handleNotificationIntent(intent)` from your launcher activity on a fresh launch and in `onNewIntent` (true once per tap; validate `intent.data` before routing). The full guide, with the manifest entries, a notification icon, logout and a working two-provider sample, is in [sample/README.md](sample/README.md).
 
+## Find this install's id (for test pushes)
+
+A test push is sent to one installation id. Read it after `Apptor.initialize` with `Apptor.installationId()` (Java: the same static call): the lower-case UUID the SDK registers the device with (`installationId` on every register). It stays the same for the life of the install and is not copied to a new phone by Auto Backup. It returns `null` before `initialize`, or if the id cannot be read; it reads a small file on the calling thread. The sample app shows it with a copy button.
+
+```kotlin
+Log.d("Apptor", "installation id: ${Apptor.installationId()}")
+```
+
 ## Android 13+ notification permission
 
 The SDK never asks for `POST_NOTIFICATIONS`; your app must declare it and request it at a suitable moment (API 33+). Without it nothing is drawn, and the device is registered with `osPushAllowed = false`; Apptor sends only to devices registered with `osPushAllowed = true`. The SDK re-checks on every activity resume and registers again when the answer changed (so a grant from the permission dialog is picked up); call `Apptor.refreshPermission()` from `onRequestPermissionsResult` to send it at once. `osPushAllowed` follows the same rule as drawing: app notifications on, the permission (API 33+), and the Apptor channel (`promotions` by default) not blocked.

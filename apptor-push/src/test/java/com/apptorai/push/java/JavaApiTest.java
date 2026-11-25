@@ -55,6 +55,7 @@ public class JavaApiTest {
         boolean ours = Apptor.isApptorMessage(message);
         boolean handled = Apptor.handleMessage(context, message);
         boolean tapped = Apptor.handleNotificationIntent(intent);
+        String installationId = Apptor.installationId();
     }
 
     @Test
