@@ -72,6 +72,17 @@ class QueueFlushWorkerTest {
     }
 
     @Test
+    fun aRateLimitedAnswerMakesTheWorkerRetryAndKeepsTheQueue() {
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "5"))
+        assertEquals(ListenableWorker.Result.retry(), worker().startWork().get())
+        assertEquals(1, RequestQueue(context).pending().size)
+        // Inside the wait the next attempt sends nothing and retries again.
+        assertEquals(ListenableWorker.Result.retry(), worker().startWork().get())
+        assertEquals(1, server.requestCount)
+        assertEquals(1, RequestQueue(context).pending().size)
+    }
+
+    @Test
     fun schedulingAgainUsesAppendOrReplace() {
         assertEquals(androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, QueueFlushWorker.EXISTING_WORK_POLICY)
     }

@@ -19,7 +19,8 @@ import java.util.concurrent.TimeUnit
 /**
  * Flushes the [RequestQueue] in the background. One-time unique work, run
  * only with a network, retried with exponential backoff from 30 s while the
- * queue answers Retry.
+ * queue answers Retry. A 429 or 503 carrying `Retry-After` also holds the
+ * queue: retries inside that wait send nothing (see [RequestQueue]).
  *
  * The app key and base URL travel in the work's input data, so a worker
  * WorkManager starts in a fresh process (before `Apptor.initialize`) can

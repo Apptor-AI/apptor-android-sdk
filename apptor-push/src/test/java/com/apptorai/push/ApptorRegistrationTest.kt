@@ -356,15 +356,6 @@ class ApptorRegistrationTest {
         assertEquals(1, warnings("initialize called again").size)
     }
 
-    @Test
-    fun withoutABaseUrlTheUnsetEnvironmentDisablesPushAndSendsNothing() {
-        Apptor.initialize(context, "app-key", ApptorOptions(environment = ApptorEnvironment.STAGING))
-        Apptor.setPushToken("tok")
-        Thread.sleep(100)
-        assertEquals(0, server.requestCount)
-        assertEquals(1, errors("baseUrl").size)
-    }
-
     // ---- 24 h re-send ----
 
     @Test

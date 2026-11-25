@@ -115,6 +115,77 @@ class RequestQueueTest {
     }
 
     @Test
+    fun aRateLimitedAnswerKeepsEverythingAndNothingIsSentBeforeItsRetryAfter() {
+        var now = 1_700_000_000_000L
+        queue = RequestQueue(context) { now }
+        queue.enqueue(register(1))
+        queue.enqueue(event(1))
+
+        val limited = FakeSender { ApiResult.RetryAfter(120) }
+        val first = queue.flush(limited)
+        assertTrue(first.retryLater)
+        assertEquals(0, first.dropped)
+        assertEquals(120_000L, first.retryAfterMillis)
+        assertEquals(1, limited.sent.size)
+        assertEquals(2, queue.pending().size)
+
+        now += 60_000
+        val early = FakeSender()
+        val second = queue.flush(early)
+        assertTrue("still inside the Retry-After wait", second.retryLater)
+        assertTrue(early.sent.isEmpty())
+        assertEquals(60_000L, second.retryAfterMillis)
+        assertEquals(2, queue.pending().size)
+
+        now += 60_000
+        val later = FakeSender()
+        val third = queue.flush(later)
+        assertFalse(third.retryLater)
+        assertEquals(2, later.sent.size)
+        assertTrue(queue.pending().isEmpty())
+    }
+
+    @Test
+    fun theRetryAfterWaitHoldsInANewProcess() {
+        val now = 1_700_000_000_000L
+        queue = RequestQueue(context) { now }
+        queue.enqueue(event(1))
+        queue.flush(FakeSender { ApiResult.RetryAfter(30) })
+
+        val sender = FakeSender()
+        val result = RequestQueue(context) { now + 10_000 }.flush(sender)
+        assertTrue(result.retryLater)
+        assertTrue(sender.sent.isEmpty())
+    }
+
+    @Test
+    fun aClockMovedBackNeverHoldsTheQueueLongerThanTheCap() {
+        val now = 1_700_000_000_000L
+        queue = RequestQueue(context) { now }
+        queue.enqueue(event(1))
+        queue.flush(FakeSender { ApiResult.RetryAfter(60) })
+
+        val sender = FakeSender()
+        val result = RequestQueue(context) { now - 2 * 3_600_000L }.flush(sender)
+        assertFalse(result.retryLater)
+        assertEquals(1, sender.sent.size)
+    }
+
+    @Test
+    fun aPlainRetryAfterARateLimitDoesNotExtendTheWait() {
+        var now = 1_700_000_000_000L
+        queue = RequestQueue(context) { now }
+        queue.enqueue(event(1))
+        queue.flush(FakeSender { ApiResult.RetryAfter(10) })
+        now += 10_000
+        assertNull(queue.flush(FakeSender { ApiResult.Retry }).retryAfterMillis)
+        now += 1
+        val sender = FakeSender()
+        assertFalse(queue.flush(sender).retryLater)
+        assertEquals(1, sender.sent.size)
+    }
+
+    @Test
     fun dropRemovesTheRequest() {
         queue.enqueue(register(1))
         val result = queue.flush(FakeSender { ApiResult.Drop })

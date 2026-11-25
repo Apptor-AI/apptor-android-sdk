@@ -23,12 +23,14 @@ The library only compiles against `firebase-messaging`; your app brings it and i
 From `Application.onCreate`:
 
 ```kotlin
-Apptor.initialize(this, "YOUR_APP_KEY", ApptorOptions(baseUrl = "https://<push api host>/push/v1"))
+Apptor.initialize(this, "YOUR_APP_KEY")
 Apptor.setCustomer("customer-123")
 Apptor.setPushConsent(true)   // off until you call this
 ```
 
-Set `baseUrl` for now: the built-in environment addresses are not published yet.
+The SDK talks to the public push gateway, `https://apptor-apim.azure-api.net/push/v1`, the same address for every environment: the gateway picks dev, staging or production from the app key's prefix (`pk.<env>.…`), so use the app key of the environment you want. `ApptorOptions.environment` is kept for compatibility and changes nothing. Set `ApptorOptions.baseUrl` (including its `push/v1` prefix) only to reach another server, such as a backend on your machine.
+
+The gateway rate-limits per app key and IP address. A `429 Too Many Requests` (or a `503`) never loses a request: it stays queued, nothing is sent until its `Retry-After` has passed (at most an hour), and WorkManager retries with exponential backoff from 30 s.
 
 ## Identity token: required for customers to receive pushes
 
@@ -36,7 +38,6 @@ Set `baseUrl` for now: the built-in environment addresses are not published yet.
 
 ```kotlin
 ApptorOptions(
-    baseUrl = "https://<push api host>/push/v1",
     authHandler = { customerId -> myBackend.apptorIdentityToken(customerId) },   // background thread, up to 10 s
 )
 ```
@@ -106,6 +107,7 @@ Stored on the device, all in the app's no-backup storage (`noBackupFilesDir`), n
 - `apptor-receive-config.json`: the API address, app key, notification channel and log level, so a push that starts the process before `initialize` can be drawn and reported (and logs at your level).
 - `apptor-recent-deliveries.json`: delivery ids of recent pushes, to draw and report each once.
 - `apptor-tap-tokens.json`: one-time tokens that recognise a tap.
+- `com.apptorai.push.rate_limit` (shared preferences): the time before which nothing is sent, after the API answered with a `Retry-After`.
 
 The app key and API address are also in the work request WorkManager keeps for retrying delivery. Log output (tag `ApptorPush`) never contains the push token, identity token or app key, and `LogLevel.NONE` silences all of it.
 

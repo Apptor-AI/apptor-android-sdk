@@ -23,21 +23,16 @@ Once, from `Application.onCreate`, so a process started by a notification tap is
 ```kotlin
 import android.app.Application
 import com.apptorai.push.Apptor
-import com.apptorai.push.ApptorOptions
 
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
-        Apptor.initialize(
-            this,
-            appKey = "YOUR_APP_KEY",
-            options = ApptorOptions(baseUrl = "https://<push api host>/push/v1"),
-        )
+        Apptor.initialize(this, appKey = "YOUR_APP_KEY")
     }
 }
 ```
 
-Set `baseUrl` explicitly for now: the per-environment addresses behind `ApptorOptions.environment` are not published yet, and without either the SDK logs an error and stays off. Calls made before `initialize` are logged and ignored.
+Without `baseUrl` the SDK uses the public gateway, `https://apptor-apim.azure-api.net/push/v1`, for every environment: the app key's prefix (`pk.<env>.…`) decides whether dev, staging or production answers, and `ApptorOptions.environment` changes nothing. Set `baseUrl` only to reach another server (for example a backend on your machine). Calls made before `initialize` are logged and ignored.
 
 From Java every call is static on `Apptor`, and `ApptorOptions.Builder` sets only what you need (the `ApptorOptions` constructor also has Java overloads, but they only cover leading arguments):
 
@@ -49,7 +44,6 @@ public class App extends Application {
     @Override public void onCreate() {
         super.onCreate();
         Apptor.initialize(this, "YOUR_APP_KEY", new ApptorOptions.Builder()
-                .baseUrl("https://<push api host>/push/v1")
                 .authHandler(customerId -> myBackend.apptorIdentityToken(customerId))   // see section 5
                 .build());
     }

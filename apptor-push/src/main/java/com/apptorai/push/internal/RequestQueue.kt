@@ -38,6 +38,11 @@ internal data class FlushResult(
     val dropped: Int = 0,
     /** A request answered Retry (or the flush was stopped); it and everything after it are still queued. */
     val retryLater: Boolean = false,
+    /**
+     * Set while a `Retry-After` wait is running: how long until the queue
+     * sends again. A retry before then sends nothing.
+     */
+    val retryAfterMillis: Long? = null,
     /** The answer body (`{ identity, seq }`) of the last register that went through. */
     val registerAnswer: JSONObject? = null,
     /** Device writes were kept back unsent (`holdDeviceWrites`); the next flush of a started SDK sends them. */
@@ -58,13 +63,19 @@ internal data class FlushResult(
  *   first. They go out in batches of at most [EVENTS_PER_REQUEST].
  * - A flush sends device writes (by `seq`), then events. Ok and Drop remove
  *   the request; Retry stops the flush and keeps the rest.
+ * - A RetryAfter (the gateway's 429 rate limit, or a 503) is a Retry that
+ *   also stores a not-before time (in shared preferences, so a new process
+ *   honours it too): until then a flush sends nothing and answers
+ *   `retryLater`, so the worker's backoff carries on. The wait is capped at
+ *   [ApiClient.MAX_RETRY_AFTER_SECONDS], also when the clock moves back.
  *
  * Every file read-modify-write happens under one process-wide lock, and only
  * one flush runs at a time; the network call itself is made outside the file
  * lock, so [enqueue] from the app thread never waits on the network.
  */
-internal class RequestQueue(context: Context) {
+internal class RequestQueue(context: Context, private val clock: () -> Long = System::currentTimeMillis) {
     private val file = File(context.applicationContext.noBackupFilesDir, FILE_NAME)
+    private val rateLimit = context.applicationContext.getSharedPreferences(RATE_LIMIT_PREFS, Context.MODE_PRIVATE)
 
     private data class Entry(val id: String, val request: QueuedRequest)
 
@@ -140,7 +151,19 @@ internal class RequestQueue(context: Context) {
         var dropped = 0
         var held = false
         var registerAnswer: JSONObject? = null
-        fun result(retryLater: Boolean) = FlushResult(sent, dropped, retryLater, registerAnswer, held)
+        var retryAfterMillis: Long? = null
+        fun result(retryLater: Boolean) = FlushResult(sent, dropped, retryLater, retryAfterMillis, registerAnswer, held)
+        fun rateLimited(seconds: Long): FlushResult {
+            retryAfterMillis = seconds * 1000
+            rateLimit.edit().putLong(KEY_NOT_BEFORE, clock() + seconds * 1000).apply()
+            ApptorLog.warn("push API rate limited; sending again in $seconds s")
+            return result(retryLater = true)
+        }
+
+        waitLeft()?.let {
+            retryAfterMillis = it
+            return result(retryLater = true)
+        }
 
         while (true) {
             if (isStopped()) return result(retryLater = true)
@@ -175,6 +198,7 @@ internal class RequestQueue(context: Context) {
                     ApptorLog.error("push device write dropped by the server")
                 }
                 ApiResult.Retry -> return result(retryLater = true)
+                is ApiResult.RetryAfter -> return rateLimited(answer.seconds)
             }
             val removed = remove(setOf(entry.id)) ?: return result(retryLater = true)
             // Removed meanwhile = replaced by a newer device write; its answer is stale.
@@ -190,17 +214,30 @@ internal class RequestQueue(context: Context) {
             if (batch.isEmpty()) break
             val events = JSONArray()
             batch.forEach { events.put(eventJson(it.request as QueuedRequest.Event)) }
-            when (api.post("events", JSONObject().put("events", events), null)) {
+            when (val answer = api.post("events", JSONObject().put("events", events), null)) {
                 is ApiResult.Ok -> sent += batch.size
                 ApiResult.Drop -> {
                     dropped += batch.size
                     ApptorLog.error("push events dropped by the server")
                 }
                 ApiResult.Retry -> return result(retryLater = true)
+                is ApiResult.RetryAfter -> return rateLimited(answer.seconds)
             }
             remove(batch.map { it.id }.toSet()) ?: return result(retryLater = true)
         }
         return result(retryLater = false)
+    }
+
+    /** What is left of a stored Retry-After wait, or null when none is running (or it is past the cap). */
+    private fun waitLeft(): Long? {
+        val notBefore = rateLimit.getLong(KEY_NOT_BEFORE, 0L)
+        if (notBefore == 0L) return null
+        val left = notBefore - clock()
+        if (left <= 0 || left > ApiClient.MAX_RETRY_AFTER_SECONDS * 1000) {
+            rateLimit.edit().remove(KEY_NOT_BEFORE).apply()
+            return null
+        }
+        return left
     }
 
     // ---- Collapse rules (caller holds fileLock) ----
@@ -334,6 +371,8 @@ internal class RequestQueue(context: Context) {
     companion object {
         const val FILE_NAME = "apptor-queue.json"
         const val MAX_EVENTS = 500
+        private const val RATE_LIMIT_PREFS = "com.apptorai.push.rate_limit"
+        private const val KEY_NOT_BEFORE = "notBefore"
 
         /** Backend `PUSH_SDK_MAX_EVENTS`. */
         const val EVENTS_PER_REQUEST = 50

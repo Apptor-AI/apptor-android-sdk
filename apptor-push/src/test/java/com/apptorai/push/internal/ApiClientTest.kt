@@ -69,6 +69,52 @@ class ApiClientTest {
     }
 
     @Test
+    fun tooManyRequestsWithRetryAfterSecondsCarriesTheWait() {
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "120"))
+        assertEquals(ApiResult.RetryAfter(120), client.post("events", JSONObject(), null))
+    }
+
+    @Test
+    fun serviceUnavailableWithRetryAfterCarriesTheWaitToo() {
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "30"))
+        assertEquals(ApiResult.RetryAfter(30), client.post("events", JSONObject(), null))
+    }
+
+    @Test
+    fun aRetryAfterOverAnHourIsCappedAtAnHour() {
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "86400"))
+        assertEquals(ApiResult.RetryAfter(3600), client.post("events", JSONObject(), null))
+    }
+
+    @Test
+    fun tooManyRequestsWithoutAUsableRetryAfterIsAPlainRetry() {
+        for (header in listOf(null, "soon", "-5", "0", "")) {
+            val response = MockResponse().setResponseCode(429)
+            if (header != null) response.setHeader("Retry-After", header)
+            server.enqueue(response)
+            assertEquals("Retry-After '$header'", ApiResult.Retry, client.post("events", JSONObject(), null))
+        }
+    }
+
+    @Test
+    fun retryAfterIsReadAsSecondsOrAnHttpDate() {
+        val now = 1_445_412_000_000L // Wed, 21 Oct 2015 07:20:00 GMT
+        assertEquals(480L, ApiClient.retryAfterSeconds("Wed, 21 Oct 2015 07:28:00 GMT", now))
+        assertEquals(15L, ApiClient.retryAfterSeconds(" 15 ", now))
+        assertNull("a date in the past", ApiClient.retryAfterSeconds("Wed, 21 Oct 2015 07:00:00 GMT", now))
+        assertNull(ApiClient.retryAfterSeconds("1.5", now))
+        assertNull(ApiClient.retryAfterSeconds(null, now))
+    }
+
+    @Test
+    fun aRetryAfterOnAnotherStatusIsIgnored() {
+        server.enqueue(MockResponse().setResponseCode(500).setHeader("Retry-After", "60"))
+        assertEquals(ApiResult.Retry, client.post("events", JSONObject(), null))
+        server.enqueue(MockResponse().setResponseCode(400).setHeader("Retry-After", "60"))
+        assertEquals(ApiResult.Drop, client.post("events", JSONObject(), null))
+    }
+
+    @Test
     fun aNetworkFailureIsRetry() {
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
         assertEquals(ApiResult.Retry, client.post("devices", JSONObject(), null))

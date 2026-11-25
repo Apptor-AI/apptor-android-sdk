@@ -43,7 +43,7 @@ object Apptor {
     @Volatile
     private var engine: ApptorEngine? = null
 
-    /** [initialize] ran and failed (no app key, no base URL): everything is ignored. */
+    /** [initialize] ran and failed (no app key): everything is ignored. */
     @Volatile
     private var disabled = false
 
@@ -54,8 +54,8 @@ object Apptor {
 
     /**
      * Starts the SDK. Call once, from `Application.onCreate`. Only the first
-     * call counts. Needs [ApptorOptions.baseUrl] until the environment
-     * addresses are published.
+     * call counts. Talks to the public push gateway unless
+     * [ApptorOptions.baseUrl] is set; the app key decides the environment.
      */
     @JvmStatic
     @JvmOverloads
@@ -72,15 +72,7 @@ object Apptor {
                 disabled = true
                 return
             }
-            val baseUrl = options.baseUrl?.trim()?.takeIf { it.isNotEmpty() } ?: Endpoints.url(options.environment)
-            if (baseUrl == null) {
-                ApptorLog.error(
-                    "Apptor.initialize: no push API address for the ${options.environment} environment; " +
-                        "set ApptorOptions.baseUrl. Push is off; nothing will be sent.",
-                )
-                disabled = true
-                return
-            }
+            val baseUrl = Endpoints.baseUrl(options)
             val app = context.applicationContext
             val started = ApptorEngine(app, key, baseUrl, options, testDependencies ?: EngineDependencies())
             engine = started

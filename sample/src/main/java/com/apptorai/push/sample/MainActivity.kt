@@ -79,7 +79,6 @@ class MainActivity : Activity() {
         prefs.customerId = customer.text.toString().trim()
         prefs.oneSignalAppId = oneSignalId.text.toString().trim()
         if (prefs.appKey.isEmpty()) return say("Enter an app key first.")
-        if (prefs.baseUrl.isEmpty()) return say("Enter the push API base URL (the environment addresses are not published yet).")
         SampleApplication.startApptor(application, prefs)
         if (prefs.oneSignalAppId.isNotEmpty()) SampleApplication.startOneSignal(application, prefs.oneSignalAppId)
         say("Apptor initialized (only the first initialize per process counts; restart the app to change the key).")
@@ -123,7 +122,7 @@ class MainActivity : Activity() {
             column.addView(this, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         appKey = field("Apptor app key", prefs.appKey)
-        baseUrl = field("Push API base URL (https://.../push/v1)", prefs.baseUrl)
+        baseUrl = field("Push API base URL (empty: the public gateway)", prefs.baseUrl)
         customer = field("Customer id", prefs.customerId)
         oneSignalId = field("OneSignal app id (optional)", prefs.oneSignalAppId)
         button("Initialize") { initialize() }
