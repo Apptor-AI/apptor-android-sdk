@@ -6,14 +6,17 @@ The SDK declares no `FirebaseMessagingService` and never asks Firebase for a tok
 
 ## Install
 
+From Maven Central (`mavenCentral()` in your repositories):
+
 ```kotlin
 dependencies {
-    implementation("com.apptor-ai:apptor-push:0.1.0")   // not published yet
+    implementation("com.apptorai:apptor-push:0.1.0")
+    // Your app provides Firebase Cloud Messaging; the SDK does not pull it in.
     implementation("com.google.firebase:firebase-messaging:<your version>")
 }
 ```
 
-The library only compiles against `firebase-messaging`; your app brings it and its `google-services.json`. The library is built and tested against `firebase-messaging` 25.0.1, which keeps the minSdk 23 floor (26.x requires minSdk 24, so an app on 26.x needs minSdk 24 itself). Until a release is published, use the module directly: `implementation(project(":apptor-push"))`.
+The library only compiles against `firebase-messaging`; your app brings it and its `google-services.json`. The library is built and tested against `firebase-messaging` 25.0.1, which keeps the minSdk 23 floor (26.x requires minSdk 24, so an app on 26.x needs minSdk 24 itself). Your app needs no extra R8/ProGuard rules for the SDK (see `apptor-push/consumer-rules.pro`). To build against a local checkout instead, use `implementation(project(":apptor-push"))`, or run `./gradlew :apptor-push:publishToMavenLocal` and add `mavenLocal()`.
 
 ## Initialize
 
