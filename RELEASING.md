@@ -23,7 +23,7 @@ The library is published to Maven Central as `com.apptor-ai:apptor-push` through
    | `MAVEN_CENTRAL_USERNAME` | Central Portal user-token username |
    | `MAVEN_CENTRAL_PASSWORD` | Central Portal user-token password |
    | `SIGNING_KEY` | the ASCII-armored private key (whole block, BEGIN/END lines included) |
-   | `SIGNING_KEY_PASSWORD` | the key's passphrase |
+   | `SIGNING_KEY_PASSWORD` | the key's passphrase; leave unset if the key has none |
 
    The workflow passes them to Gradle as `ORG_GRADLE_PROJECT_mavenCentralUsername`,
    `..._mavenCentralPassword`, `..._signingInMemoryKey` and `..._signingInMemoryKeyPassword`.
