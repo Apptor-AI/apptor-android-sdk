@@ -10,7 +10,7 @@ From Maven Central (`mavenCentral()` in your repositories):
 
 ```kotlin
 dependencies {
-    implementation("com.apptorai:apptor-push:0.1.0")
+    implementation("com.apptor-ai:apptor-push:0.1.0")
     // Your app provides Firebase Cloud Messaging; the SDK does not pull it in.
     implementation("com.google.firebase:firebase-messaging:<your version>")
 }

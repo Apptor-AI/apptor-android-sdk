@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-11-29)
 
 - First release: device registration, customer link, consent, logout.
 - Notifications drawn by the SDK (title, body, optional image) with a `received` receipt, and tap reporting (`opened`) with link opening and `ApptorOptions.urlHandler`.

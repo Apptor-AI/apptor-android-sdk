@@ -1,17 +1,16 @@
 # Releasing apptor-push
 
-The library is published to Maven Central as `com.apptorai:apptor-push` through the
+The library is published to Maven Central as `com.apptor-ai:apptor-push` through the
 [Central Portal](https://central.sonatype.com), by the `Release` workflow
 (`.github/workflows/release.yml`) using the `com.vanniktech.maven.publish` plugin.
 
 ## One-time setup (a person with the accounts does this)
 
-1. **Verify the namespace `com.apptorai` in the Central Portal.** Sign in at
-   central.sonatype.com, add the namespace `com.apptorai`, and add the DNS TXT record it
-   shows to the `apptorai.com` zone. Publishing fails until the namespace is verified.
-   If we do not control `apptorai.com`, use the GitHub namespace `io.github.apptor-ai`
-   instead (verified by creating a temporary public repo the portal names) and change
-   the group in `apptor-push/build.gradle.kts` (`coordinates(...)`) and the README.
+1. **Verify the namespace `com.apptor-ai` in the Central Portal.** Sign in at
+   central.sonatype.com, add the namespace `com.apptor-ai`, and add the DNS TXT record it
+   shows to the `apptor-ai.com` zone (our domain). Publishing fails until the namespace is
+   verified. The Maven group is `com.apptor-ai`; the Kotlin package stays `com.apptorai.push`,
+   because a package name cannot contain a hyphen.
 2. **Create a Central Portal user token** (Account → Generate User Token). It is a
    username/password pair, not the login password.
 3. **Create a GPG signing key** for releases and publish its public half to a keyserver
@@ -24,7 +23,7 @@ The library is published to Maven Central as `com.apptorai:apptor-push` through 
    | `MAVEN_CENTRAL_USERNAME` | Central Portal user-token username |
    | `MAVEN_CENTRAL_PASSWORD` | Central Portal user-token password |
    | `SIGNING_KEY` | the ASCII-armored private key (whole block, BEGIN/END lines included) |
-   | `SIGNING_KEY_PASSWORD` | the key's passphrase |
+   | `SIGNING_KEY_PASSWORD` | the key's passphrase; leave unset if the key has none |
 
    The workflow passes them to Gradle as `ORG_GRADLE_PROJECT_mavenCentralUsername`,
    `..._mavenCentralPassword`, `..._signingInMemoryKey` and `..._signingInMemoryKeyPassword`.
@@ -51,7 +50,7 @@ is created for a manual run.
 ## Local checks
 
 - `./gradlew :apptor-push:publishToMavenLocal` builds the AAR, sources and javadoc jars
-  and the POM into `~/.m2/repository/com/apptorai/apptor-push/`. It needs no keys:
+  and the POM into `~/.m2/repository/com/apptor-ai/apptor-push/`. It needs no keys:
   artifacts are signed only when `signingInMemoryKey` is set.
 - Maven Central versions are immutable: a released version cannot be replaced or deleted,
   only superseded by a new one.

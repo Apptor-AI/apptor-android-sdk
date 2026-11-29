@@ -8,7 +8,7 @@ Apptor never declares a `FirebaseMessagingService`, never asks Firebase for a to
 
 ```kotlin
 // the app module's build.gradle.kts
-implementation("com.apptor-ai:apptor-push:0.1.0")   // not published yet
+implementation("com.apptor-ai:apptor-push:0.1.0")
 implementation("com.google.firebase:firebase-messaging:<your version>")
 ```
 
