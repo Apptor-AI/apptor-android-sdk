@@ -44,7 +44,7 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }
 
-// Maven coordinates com.apptorai:apptor-push:<VERSION_NAME> (VERSION_NAME is in gradle.properties).
+// Maven coordinates com.apptor-ai:apptor-push:<VERSION_NAME> (VERSION_NAME is in gradle.properties).
 // Credentials and the signing key are never in the repo: they come from the Gradle
 // properties mavenCentralUsername / mavenCentralPassword / signingInMemoryKey /
 // signingInMemoryKeyPassword, normally passed as ORG_GRADLE_PROJECT_<name> env vars.
@@ -56,7 +56,7 @@ mavenPublishing {
             variant = "release",
         ),
     )
-    coordinates("com.apptorai", "apptor-push", providers.gradleProperty("VERSION_NAME").get())
+    coordinates("com.apptor-ai", "apptor-push", providers.gradleProperty("VERSION_NAME").get())
 
     publishToMavenCentral(automaticRelease = false)
     // Sign only when a key is supplied, so publishToMavenLocal works without one.
