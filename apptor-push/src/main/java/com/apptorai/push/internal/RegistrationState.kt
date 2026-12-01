@@ -55,3 +55,9 @@ internal fun RegistrationState.differsFrom(last: RegistrationState?): Boolean = 
 
 internal fun JSONObject.optStringOrNull(name: String): String? =
     if (has(name) && !isNull(name)) getString(name) else null
+
+/** SHA-256 (hex) of the app key and base URL: stored instead of the key. */
+internal fun registrationTarget(appKey: String, baseUrl: String): String =
+    java.security.MessageDigest.getInstance("SHA-256")
+        .digest("$appKey\n$baseUrl".toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }

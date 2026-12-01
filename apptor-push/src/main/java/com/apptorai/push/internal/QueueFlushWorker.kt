@@ -32,8 +32,12 @@ import java.util.concurrent.TimeUnit
  */
 internal class QueueFlushWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
-        val baseUrl = inputData.getString(KEY_BASE_URL) ?: return Result.failure()
-        val appKey = inputData.getString(KEY_APP_KEY) ?: return Result.failure()
+        // The last initialize's key and URL win over the ones this work was
+        // scheduled with: a flush scheduled under an older key that had not run
+        // yet must not send another environment's requests with that key.
+        val latest = ReceiveConfig.load(applicationContext)
+        val baseUrl = latest.baseUrl ?: inputData.getString(KEY_BASE_URL) ?: return Result.failure()
+        val appKey = latest.appKey ?: inputData.getString(KEY_APP_KEY) ?: return Result.failure()
         if (hooks == null) ApptorLog.adoptSavedLevel(applicationContext) // a cold process: the app's last log level
         val result = flush(applicationContext, baseUrl, appKey) { isStopped }
         return if (result.retryLater) Result.retry() else Result.success()

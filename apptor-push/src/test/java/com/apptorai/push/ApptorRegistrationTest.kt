@@ -389,11 +389,45 @@ class ApptorRegistrationTest {
         assertEquals("tok", registers().last().body.getString("token"))
     }
 
-    private fun restart() {
+    @Test
+    fun initializeWithAnotherAppKeyRegistersAgainAtOnce() {
+        // A build moved from one environment's key to another's: the new
+        // environment has never heard of this phone, so waiting 24 hours loses it.
+        init()
+        Apptor.setPushToken("tok")
+        idle()
+
+        restart(appKey = "other-key")
+
+        assertEquals(2, registers().size)
+        assertEquals("other-key", registers().last().request.getHeader("X-Apptor-App-Key"))
+        assertEquals("tok", registers().last().body.getString("token"))
+
+        restart(appKey = "other-key")
+        assertEquals(1, registers().count { it.request.getHeader("X-Apptor-App-Key") == "other-key" })
+    }
+
+    @Test
+    fun initializeWithAnotherBaseUrlRegistersAgainAtOnce() {
+        init()
+        Apptor.setPushToken("tok")
+        idle()
+
+        restart(baseUrl = server.url("/proxy/push/v1").toString())
+
+        assertEquals(2, synchronized(sent) { sent.count { it.request.path!!.endsWith("/devices") } })
+    }
+
+    private fun restart(appKey: String = "app-key", baseUrl: String? = null) {
         val deps = Apptor.testDependencies
         Apptor.resetForTesting()
         Apptor.testDependencies = deps
-        init()
+        if (appKey == "app-key" && baseUrl == null) {
+            init()
+        } else {
+            Apptor.initialize(context, appKey, ApptorOptions(baseUrl = baseUrl ?: server.url("/push/v1").toString()))
+            idle()
+        }
     }
 
     // Messages, drawing and taps: TapTest.

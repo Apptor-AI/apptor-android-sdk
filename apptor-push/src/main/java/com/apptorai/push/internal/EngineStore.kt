@@ -16,6 +16,12 @@ internal data class StoredInputs(
     val lastSent: RegistrationState? = null,
     val lastSentAt: Long? = null,
     val lastSentInstallationId: UUID? = null,
+    /**
+     * The server [lastSent] went to: a hash of the app key and base URL, never
+     * the key itself. Another key or base URL is another environment or app,
+     * which has never seen this phone, so it registers at once.
+     */
+    val lastSentTarget: String? = null,
     /** `logout()` ran but its request is not queued yet. Saved with the cleared customer, in one write. */
     val pendingLogout: Boolean = false,
     /** The seq of the logout queued and not yet confirmed; registers wait until it is. */
@@ -43,6 +49,7 @@ internal class EngineStore(context: Context) {
                 lastSent = json.optJSONObject("lastSent")?.let { RegistrationState.fromJson(it) },
                 lastSentAt = if (json.has("lastSentAt")) json.getLong("lastSentAt") else null,
                 lastSentInstallationId = json.optStringOrNull("lastSentInstallationId")?.let(UUID::fromString),
+                lastSentTarget = json.optStringOrNull("lastSentTarget"),
                 pendingLogout = json.optBoolean("pendingLogout", false),
                 logoutInFlight = if (json.has("logoutInFlight")) json.getLong("logoutInFlight") else null,
             )
@@ -66,6 +73,7 @@ internal class EngineStore(context: Context) {
             .putOpt("lastSent", inputs.lastSent?.toJson())
             .putOpt("lastSentAt", inputs.lastSentAt)
             .putOpt("lastSentInstallationId", inputs.lastSentInstallationId?.toString())
+            .putOpt("lastSentTarget", inputs.lastSentTarget)
             .put("pendingLogout", inputs.pendingLogout)
             .putOpt("logoutInFlight", inputs.logoutInFlight)
         return try {
