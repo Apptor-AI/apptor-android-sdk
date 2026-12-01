@@ -59,6 +59,9 @@ internal class ApptorEngine(
 
     // Engine thread only.
     private var inputs = StoredInputs()
+
+    /** Identifies the server registers go to; see [StoredInputs.lastSentTarget]. */
+    private val target: String = registrationTarget(appKey, baseUrl)
     private var inputsLoaded = false
 
     val hooks = QueueFlushWorker.Hooks(
@@ -262,7 +265,9 @@ internal class ApptorEngine(
             ApptorLog.error("the installation id is unavailable; the register is postponed", e)
             return
         }
-        val changed = inputs.lastSentInstallationId != id || state.differsFrom(inputs.lastSent)
+        val changed = inputs.lastSentInstallationId != id ||
+            inputs.lastSentTarget != target ||
+            state.differsFrom(inputs.lastSent)
         val due = periodic && inputs.lastSentAt.let { last ->
             if (last == null) {
                 true
@@ -284,7 +289,7 @@ internal class ApptorEngine(
             return
         }
         if (!queue.enqueue(QueuedRequest.Register(id, seq, state, isResync))) return
-        inputs = inputs.copy(lastSent = state, lastSentAt = deps.clock(), lastSentInstallationId = id)
+        inputs = inputs.copy(lastSent = state, lastSentAt = deps.clock(), lastSentInstallationId = id, lastSentTarget = target)
         store.save(inputs)
         scheduleFlush()
     }

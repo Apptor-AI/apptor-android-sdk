@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Initializing with a different app key or base URL than the last register (for example a build switched from the development key to the staging key) now registers the device at once. Before, the device registered with the new environment only when its state changed or after 24 hours, so that environment could not reach it until then. The SDK stores a SHA-256 of the key and URL, never the key. After this update every device registers once more on its next start.
+- A queued flush that WorkManager had scheduled before the app started with another app key or base URL now sends with the newest ones (from the last `initialize`), not the ones it was scheduled with. Before, it could send the new environment's register with the old key.
+
 ## 0.1.0 (2026-11-29)
 
 - First release: device registration, customer link, consent, logout.

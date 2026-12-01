@@ -33,6 +33,7 @@ class QueueFlushWorkerTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         File(context.noBackupFilesDir, RequestQueue.FILE_NAME).delete()
+        File(context.noBackupFilesDir, ReceiveConfig.FILE_NAME).delete()
         server = MockWebServer()
         server.start()
         RequestQueue(context).enqueue(
@@ -61,6 +62,22 @@ class QueueFlushWorkerTest {
     fun aFlushThatGoesThroughSucceedsAndEmptiesTheQueue() {
         server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
         assertEquals(ListenableWorker.Result.success(), worker().startWork().get())
+        assertTrue(RequestQueue(context).pending().isEmpty())
+    }
+
+    @Test
+    fun aFlushScheduledBeforeAnotherKeyWasInitializedSendsWithTheNewKey() {
+        // A flush scheduled under the old key had not run when the app started
+        // with another key (another environment): what it sends belongs there.
+        ReceiveConfig.save(context, ReceiveConfig(baseUrl = server.url("/push/v1").toString(), appKey = "new-key"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        val stale = TestListenableWorkerBuilder<QueueFlushWorker>(context)
+            .setInputData(QueueFlushWorker.inputData("https://old.invalid/push/v1", "old-key"))
+            .build()
+
+        assertEquals(ListenableWorker.Result.success(), stale.startWork().get())
+        val sent = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("new-key", sent.getHeader("X-Apptor-App-Key"))
         assertTrue(RequestQueue(context).pending().isEmpty())
     }
 
