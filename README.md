@@ -1,6 +1,6 @@
 # Apptor Push for Android
 
-Kotlin library (`apptor-push`) that registers an Android app's devices with Apptor push notifications, draws the notifications Apptor sends and reports their receipt and taps. Android 6.0+ (minSdk 23), MIT licensed. Pre-release 0.1.0: the API may still change.
+Kotlin library (`apptor-push`) that registers an Android app's devices with Apptor push notifications, draws the notifications Apptor sends and reports their receipt and taps. Android 6.0+ (minSdk 23), MIT licensed. Pre-release 0.1.1: the API may still change.
 
 The SDK declares no `FirebaseMessagingService` and never asks Firebase for a token, so it sits next to your own Firebase setup and any other push provider. You pass it the token and the messages.
 
@@ -10,7 +10,7 @@ From Maven Central (`mavenCentral()` in your repositories):
 
 ```kotlin
 dependencies {
-    implementation("com.apptor-ai:apptor-push:0.1.0")
+    implementation("com.apptor-ai:apptor-push:0.1.1")
     // Your app provides Firebase Cloud Messaging; the SDK does not pull it in.
     implementation("com.google.firebase:firebase-messaging:<your version>")
 }

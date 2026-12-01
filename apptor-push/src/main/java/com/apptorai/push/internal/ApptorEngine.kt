@@ -421,7 +421,7 @@ internal class ApptorEngine(
     }
 
     companion object {
-        const val SDK_VERSION = "0.1.0"
+        const val SDK_VERSION = "0.1.1"
         const val RESEND_INTERVAL_MILLIS = 24 * 60 * 60 * 1000L
 
         /** The backend's `Number.MAX_SAFE_INTEGER` limit on `seq`. */
